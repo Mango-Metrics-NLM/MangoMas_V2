@@ -9,6 +9,15 @@ Versioning: [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed — A2A go / no-go recorded: no-go (spec-0037 / ADR-0037)
+
+- Docs only; no code, test, CI or configuration change. spec-0037's
+  "Go / no-go gate" records the outcome (no-go, 2026-12-07): neither gate
+  condition holds and both earlier deferrals stand, since milestone C4 has
+  not run. The spec stays Draft and ADR-0037 stays Proposed, its status line
+  dated. Decision D-4 of the Studio two-plane delivery plan is Settled:
+  Studio v1 keeps the bespoke SSE.
+
 ### Added — Governed self-improvement loop: decision records (ADR-0042 / spec-0052..0055)
 
 - Docs only; no code, test, CI or configuration change. A deep dive checks a
