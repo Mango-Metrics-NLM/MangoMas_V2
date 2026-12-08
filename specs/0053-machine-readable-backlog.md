@@ -70,12 +70,17 @@ skips and xfails are banned (`CONTRIBUTING.md:166-168`).
   - *Running:* `make contract ITEM=<ID>` collects, runs and type-checks one
     directory explicitly; collecting zero tests fails. CI runs it for the
     implementation branch of that item.
-  - *Red first:* on the proposal branch, CI runs the same target and requires
-    the tests to be collected and to fail. A contract that already passes
-    before implementation proves nothing about the change and is rejected.
+  - *Red first:* on a proposal branch that adds a new contract directory, CI
+    runs the same target and requires the tests to be collected and to fail.
+    A contract that already passes before implementation proves nothing about
+    the change and is rejected.
   - *Activation:* after the implementation merges, a proposal branch adds the
     marker file `tests/contract/active/<id_snake>` (a new file), and from then
-    on `make gate` runs and type-checks every active directory.
+    on `make gate` runs and type-checks every active directory. Red first does
+    not apply to it: an activation proposal adds only the marker, its
+    directory must already exist on `dev` with a merged implementation PR for
+    the item, and CI requires the tests to be collected and to *pass*. A
+    proposal that adds both a contract directory and its marker is rejected.
 - **R6 Companion edits are out of scope in the first version.** Tests bind
   some trusted-base files to `src/`. An item whose change needs any of these
   edited stays human work, and the propose stage routes it there:
@@ -110,8 +115,12 @@ skips and xfails are banned (`CONTRIBUTING.md:166-168`).
   reports zero items.
 - WHEN `make contract ITEM=<ID>` collects zero tests THEN it fails; WHEN the
   contract tests pass THEN it passes.
-- WHEN a proposal's contract tests already pass before implementation THEN the
-  proposal is rejected; WHEN they fail THEN it passes.
+- WHEN a proposal that adds a contract directory has tests that already pass
+  before implementation THEN the proposal is rejected; WHEN they fail THEN it
+  passes.
+- WHEN an activation proposal's contract tests pass THEN it passes; WHEN they
+  fail, the item has no merged implementation PR, or the proposal also adds
+  the contract directory, THEN it is rejected.
 - WHEN an item already has a merged implementation PR THEN the driver does not
   select it; WHEN every remaining item is done or blocked THEN the loop stops.
 - WHEN an item's contract directory is unimplemented THEN `make gate` on `dev`

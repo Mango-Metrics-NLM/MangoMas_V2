@@ -80,7 +80,9 @@ Evidence retrieval
   `proposal.md`. Contract tests may appear in a proposal only once spec-0053
   R5's isolation and explicit runner exist (M2), so a contract-bearing proposal
   can never turn `dev` red; its CI must show the tests collected and failing
-  before implementation.
+  before implementation. An activation-only proposal is the exception: it
+  adds no contract directory, and its CI must show the tests passing
+  (spec-0053 R5).
 - **R5 Assembly by code.** `proposal.md` is generated from every node's
   output: the design, the critic's and security agent's findings verbatim with
   severity, the evidence table and open questions. No model writes or edits

@@ -42,14 +42,21 @@ label, a comment or a status file, is not evidence about it.
     mutant, that the gate fails to catch.
   - *BLOCKED rate:* items the implementer declined with a typed reason.
 - **R5 Escaped defect.** A merged loop PR whose merge is reverted, or that a
-  later commit fixes and cites, within 14 days of merge.
+  later commit fixes and cites, within 14 days of merge. A merged PR is
+  *mature* once those 14 days have passed; until then whether it escaped is
+  not yet known.
 - **R6 Bounds.** Every rate is reported with its counts and an exact one-sided
   95% (Clopper–Pearson) upper bound. The false-accept bound is computed only
   on a cohort whose membership is fixed before outcomes are known: every
   gate-passed PR in Shadow (a census) and, from L0, a random cohort drawn when
   each PR opens (for example, a hash of the PR number below a fixed
   threshold). Numerator: cohort PRs with a `false_accept` verdict or an
-  escaped defect. Denominator: audited cohort PRs. Targeted audits of
+  escaped defect. Denominator: audited cohort PRs that are mature (R5), or
+  were closed unmerged. An audited PR still inside its 14-day window is
+  reported as pending and enters neither count, so a recent merge cannot
+  lower the bound before its defects have had time to surface; a
+  `false_accept` verdict on a pending PR still triggers the halt rule at
+  once. Targeted audits of
   security-relevant or reverted PRs outside the cohort are reported
   separately and never pooled into the bound, because their inclusion depends
   on the outcome being measured; a false accept they find still triggers the
@@ -59,7 +66,9 @@ label, a comment or a status file, is not evidence about it.
   the November rename `feat/initial-release`) whose head is not a governed
   prefix. It includes interactive Claude Code sessions, because identity cannot
   separate them from human work here, so it is named for what it measures: the
-  current process, not human-only work (ADR-0033).
+  current process, not human-only work (ADR-0033). The same maturity cutoff
+  applies: only mature PRs are counted, so the six months end 14 days before
+  the day the baseline is computed.
 - **R8 Report.** `make loop-metrics` prints, per stage: audited count, false
   accepts and their bound, the false-reject estimate, the escaped-defect rate
   against the baseline, the BLOCKED rate, lead time, and cost and audit
@@ -94,6 +103,9 @@ Exact one-sided 95% upper bounds on the false-accept rate:
   defect; WHEN it is reverted on day 20 THEN it does not.
 - WHEN 30 audits show zero false accepts THEN the report shows a bound of 9.5%,
   not 0%.
+- WHEN an audited cohort PR merged 5 days ago THEN it is reported as pending
+  and the bound's counts exclude it; WHEN it reaches day 14 with no escaped
+  defect THEN it joins the denominator.
 - WHEN a targeted audit outside the random cohort finds a false accept THEN it
   is reported separately and triggers the halt rule, and the cohort bound is
   unchanged.

@@ -269,7 +269,9 @@ of them edited stays human work in the first version (spec-0053 R6).
 
 1. **One anchored scope check makes every other check trustworthy.** If a loop
    PR touches no trusted-base file, every other CI job ran base-identical gate
-   code and configuration. Two branch classes: implementation may change only
+   code and configuration. (Qualified 2026-12-08: identical as *committed*;
+   code under test can still rewrite workspace files while a job runs, which
+   spec-0052 R12 closes separately.) Two branch classes: implementation may change only
    an approved item's `allowed_paths`, and may not add suppression comments the
    item does not allow; proposal may only add new design records, backlog
    items and contract tests, never edit an existing record, `src/` or CI. The
