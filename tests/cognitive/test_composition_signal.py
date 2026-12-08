@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
+import pytest
 from tests.constants import IN_MEMORY_SQLITE_URL
 
 from mangomas.agents._prompt import (
@@ -20,6 +22,7 @@ from mangomas.composition import build_orchestrator
 from mangomas.composition.agents import STRUCTURED_AGENT_FIELDS_EXTRAS_KEY
 from mangomas.config import Settings
 from mangomas.core import Orchestrator
+from mangomas.errors import ConfigError
 
 
 def _close_repo(orch: Orchestrator) -> None:
@@ -62,3 +65,31 @@ def test_signal_enabled_attaches_jsonl_sink(tmp_path: Path) -> None:
         assert "agent_llm_overrides" in orch.context.extras
     finally:
         _close_repo(orch)
+
+
+def test_signal_enabled_without_contracts_fails_the_build(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A flag-on build with no producer must fail at startup, not on request one.
+
+    The producer is imported lazily inside planner/reviewer ``handle``, so
+    without this probe the build succeeded and the first planner request
+    answered a bare 500.
+    """
+    # A ``None`` entry makes the import system raise ImportError for the name.
+    monkeypatch.setitem(sys.modules, "mangomas.cognitive.producer", None)
+    settings = Settings(_env_file=None)  # type: ignore[call-arg]
+    settings.db.url = IN_MEMORY_SQLITE_URL
+    settings.signal.enabled = True
+    settings.signal.dir = str(tmp_path)
+    with pytest.raises(ConfigError, match="mango-integration-contracts"):
+        build_orchestrator(settings)
+
+
+def test_signal_disabled_never_probes_the_producer(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Flag-off stays independent of the contracts package."""
+    monkeypatch.setitem(sys.modules, "mangomas.cognitive.producer", None)
+    settings = Settings(_env_file=None)  # type: ignore[call-arg]
+    settings.db.url = IN_MEMORY_SQLITE_URL
+    orch = build_orchestrator(settings)
+    _close_repo(orch)
