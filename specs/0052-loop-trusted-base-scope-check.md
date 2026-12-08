@@ -152,9 +152,19 @@ repository variable or a ruleset, is no control over them.
   verdict is computed, the job fails unless every tracked file is
   byte-identical to the commit the job checked out and the workspace holds no
   untracked file matching a `trusted_base` glob.
-  Neither covers the exit status of the test process itself, which the code
-  under test produces; planted-defect escapes (spec-0055) are what measure
-  that. Until one is recorded, the loop does not run.
+  Under either option the record also lists, per job, every *verdict
+  artifact*: an untracked file a verdict step reads, such as `.coverage`
+  (git-ignored, matching no `trusted_base` glob, and read by `make coverage`
+  after pytest). Each must be absent before the single step designated to
+  produce it and byte-identical between the end of that step and the verdict
+  step that reads it, or the job fails.
+  What remains is what the test process writes about itself: its exit status
+  and the artifacts it produces while running (coverage data, test reports).
+  Code under test runs inside that process and can forge them, and no
+  workspace check can tell. The record therefore names, for each such
+  artifact, the independent evidence that bounds it (planted-defect escapes
+  and audits, spec-0055), and no stage exit criterion may rest on such an
+  artifact alone. Until all of this is recorded, the loop does not run.
 
 ## Trusted base (first version)
 
@@ -215,6 +225,9 @@ every case minus the trusted base.
 - WHEN a test run modifies a tracked file or creates a trusted-base file in
   the workspace THEN the job fails before a verdict is computed (R12); WHEN
   the workspace is unchanged THEN the verdict is computed.
+- WHEN `.coverage` exists before the test step, or changes between the end of
+  the test step and the coverage gate, THEN the job fails (R12); WHEN the
+  gate reads it as the test step left it THEN the verdict is computed.
 - WHEN a PR edits `.github/workflows/loop-scope.yml` THEN the run still uses
   the default branch's copy, and the edit itself is a trusted-base violation.
 - WHEN any `MUT-LOOP-*` mutation is applied THEN its named test goes red.

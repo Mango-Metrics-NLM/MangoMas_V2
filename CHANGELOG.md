@@ -14,7 +14,8 @@ Versioning: [Semantic Versioning](https://semver.org/).
 - Docs only; no code, test, CI or configuration change. Five gaps found in
   review of the Draft loop specs are closed in the requirements: spec-0052
   gains R12 (verifier integrity: code under test must not be able to alter
-  the files a verdict is computed from), widens R5 so a proposal branch may
+  the files a verdict is computed from, including untracked verdict artifacts
+  such as `.coverage`), widens R5 so a proposal branch may
   not add any trusted-base tool-configuration or startup-hook file, and makes
   a scope-check pass valid only for the `LOOP_ENABLED` / `LOOP_STAGE` values
   it was computed under (R6); spec-0053 R5 and spec-0054 R4 limit red-first
