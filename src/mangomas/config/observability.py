@@ -9,14 +9,10 @@ from pydantic import BaseModel
 DEFAULT_LOG_FORMAT: Literal["text", "json"] = "text"
 
 
-DEFAULT_LOG_BODY_TRUNCATE: int = 512
-
-
 class LogSettings(BaseModel):
     """Logging format and filtering configuration."""
 
     format: Literal["text", "json"] = DEFAULT_LOG_FORMAT
-    body_truncate: int = DEFAULT_LOG_BODY_TRUNCATE
 
 
 DEFAULT_TELEMETRY_EXPORTER: Literal["console", "gcp"] = "console"
