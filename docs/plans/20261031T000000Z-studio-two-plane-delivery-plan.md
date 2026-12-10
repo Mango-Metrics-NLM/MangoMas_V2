@@ -46,7 +46,7 @@ decision with its own owner.
 | D-1 | Studio never executes code, touches a filesystem or calls GitHub through MangoMAS. Execution stays in the harness broker | Settled | SDLC | ADR-0029; INV-16; ADR-0038 §1 |
 | D-2 | Provider profiles built once in `composition/`, selected per run via `AgentRequest.metadata["llm_profile"]`, recorded in `response.metadata`, root-level `PROVIDER_ALLOWLIST` fails startup on a disallowed provider | **Implemented** (spec-0040, PR A) | AI | `composition/CLAUDE.md` composition-root rule; header selection dropped |
 | D-3 | Studio v1 ships **no approval inbox**. Identity for approvals is a separate decision: (a) a Studio BFF owns identity and hands the harness a signed approval, (b) the harness grows a principal, or (c) defer | Open | Product + SDLC | F1, F2. Recommend (c) for v1 and (a) for v2 |
-| D-4 | UI ↔ runtime contract: extend the bespoke SSE on `POST /agents/{name}/stream`, or reopen spec-0037 (A2A) | Open | SDLC | Bespoke SSE for v1; A2A go/no-go at G3 with its two deferrals adjudicated in writing |
+| D-4 | UI ↔ runtime contract: extend the bespoke SSE on `POST /agents/{name}/stream`, or reopen spec-0037 (A2A) | Settled (2026-12-07) | SDLC | Bespoke SSE for v1; A2A go/no-go at G3 with its two deferrals adjudicated in writing. Outcome: no-go, recorded in spec-0037 "Go / no-go gate"; discharges the G3 A2A criterion |
 | D-5 | planlint adoption in MangoMAS | Open, out of Studio scope | SDLC | Harness-side pane first; MangoMAS adoption is its own spec |
 | D-6 | Harness accepts CognitiveSignal 1.1.0 (a schema rewrite plus an ingest path, since none exists) | Prerequisite (harness repo) | AI | F3; ADR-0029 "ingest stays blocked until the companion bump" |
 | D-7 | Eval cost is measured, not declared, before any cost tab | Prerequisite (MangoMAS) | ML | F10 |
@@ -168,7 +168,8 @@ e2e against LM Studio and a network assertion of zero harness connections.
 
 - Approval inbox and identity (D-3) — ADR-0038 §4; re-opening needs a harness
   DEC amending DEC-065.
-- A2A adoption (D-4) — spec-0037 stays Draft; adjudicated at G3.
+- A2A adoption (D-4) — no-go 2026-12-07; spec-0037 stays Draft (see its
+  "Go / no-go gate").
 - planlint in MangoMAS (D-5) — its own spec after `specs/README.md` is amended.
 - `GET /llm/profiles` reporting the effective model per agent — not in R6;
   would need a per-agent projection and is a separate ask.
