@@ -80,13 +80,30 @@ repository variable or a ruleset, is no control over them.
   `proposal_index_files` (`specs/README.md`, `NEXT_STEPS.md`, `CHANGELOG.md`).
   Editing, renaming or deleting any existing record (an ADR, spec, plan or
   backlog item) fails, which is what keeps "Proposed → Accepted" a human edit.
-  So does adding any test-runner configuration file (`conftest.py`,
-  `pytest.ini`, `.pytest.ini`, `tox.ini`, `setup.cfg`, `pyproject.toml`,
-  `.coveragerc`) anywhere.
+  So does adding, anywhere, a file that matches one of the trusted base's
+  tool-configuration or startup-hook globs (the `**/pyproject.toml` and
+  `**/conftest.py` rows of the table below). One list serves both branch
+  classes, so a proposal cannot bring in a `ruff.toml`, `mypy.ini`, ignore
+  file, `.pth` or `.pyi` stub that a shorter proposal-only list would miss:
+  ruff and mypy use the nearest configuration, so such a file under
+  `tests/contract/` would decide how the contract itself is checked.
 - **R6 Fail closed** on: an unreadable base policy (for `claude/**` heads); a
   truncated or failed file listing or patch; an unknown item ID; a governed
   head from a fork or to a base other than `dev`; and, for implementation
   branches, `LOOP_ENABLED` not set to `true`.
+  A pass holds only for the `LOOP_ENABLED` and `LOOP_STAGE` values it was
+  computed under. Changing a repository variable raises no pull-request event,
+  so an open implementation PR would keep a green check after the loop is
+  switched off or its stage lowered. Before the loop runs (M5), record one of
+  these and prove it with a test or a rehearsal:
+  (a) revalidation: the procedure that changes either variable re-evaluates
+  the check for every open governed PR, and the change is not complete until
+  each one shows the new result; or
+  (b) merge-time authorization: a governed PR can merge only through a step
+  that re-reads both variables at merge time (for example the same check on
+  the merge-queue event).
+  Until one is recorded, switching the loop off or lowering its stage includes
+  closing every open implementation PR by hand, and the loop does not run.
 - **R7 Anchor.** `.github/workflows/loop-scope.yml` runs on
   `pull_request_target` (opened, synchronize, reopened, edited) for base
   branches `dev`, `qa` and `main`; the last two exist only so that a governed
@@ -121,6 +138,33 @@ repository variable or a ruleset, is no control over them.
   `MUT-LOOP-*` entries that must each turn a named test red: removing a
   `trusted_base` glob, flipping fail-closed, accepting a truncated listing,
   dropping the suppression rule, and skipping the open-PR check.
+- **R12 Verifier integrity.** The scope check proves a PR *commits* no change
+  to the trusted base. It does not prove the code under test leaves those
+  files alone while CI runs: a test executes in the job's workspace and could
+  rewrite a gate script, a configuration file or a result file before a later
+  step reads it. Before the loop runs (M5), record one of these for every
+  required job that executes PR code:
+  (a) separation: the steps that compute a verdict (gate scripts, coverage and
+  result collection) run from a checkout of the base ref that the process
+  under test cannot write, and read results only from a location that process
+  cannot write; or
+  (b) verification: after the last step that executes PR code and before any
+  verdict is computed, the job fails unless every tracked file is
+  byte-identical to the commit the job checked out and the workspace holds no
+  untracked file matching a `trusted_base` glob.
+  Under either option the record also lists, per job, every *verdict
+  artifact*: an untracked file a verdict step reads, such as `.coverage`
+  (git-ignored, matching no `trusted_base` glob, and read by `make coverage`
+  after pytest). Each must be absent before the single step designated to
+  produce it and byte-identical between the end of that step and the verdict
+  step that reads it, or the job fails.
+  What remains is what the test process writes about itself: its exit status
+  and the artifacts it produces while running (coverage data, test reports).
+  Code under test runs inside that process and can forge them, and no
+  workspace check can tell. The record therefore names, for each such
+  artifact, the independent evidence that bounds it (planted-defect escapes
+  and audits, spec-0055), and no stage exit criterion may rest on such an
+  artifact alone. Until all of this is recorded, the loop does not run.
 
 ## Trusted base (first version)
 
@@ -158,8 +202,9 @@ every case minus the trusted base.
   THEN the check fails; WHEN none of these holds THEN it passes.
 - WHEN a proposal branch edits an existing ADR THEN it fails; WHEN it adds a new
   ADR and a row to `specs/README.md` THEN it passes.
-- WHEN a proposal branch adds `tests/contract/loop_0007/pytest.ini` THEN it
-  fails.
+- WHEN a proposal branch adds `tests/contract/loop_0007/pytest.ini`,
+  `tests/contract/ruff.toml` or `tests/contract/loop_0007/conftest.py` THEN it
+  fails; WHEN it adds only test modules there THEN it passes.
 - WHEN a `claude/loop-*` head comes from a fork, or targets `qa`, THEN it fails.
 - WHEN a PR by the loop's identity comes from a head outside both prefixes,
   such as `claude/other`, THEN the check fails; WHEN a person opens a PR from
@@ -173,6 +218,16 @@ every case minus the trusted base.
   it fails.
 - WHEN `LOOP_ENABLED` is not `true` THEN every implementation branch fails, and
   proposal branches are unaffected.
+- WHEN `LOOP_ENABLED` is switched off, or `LOOP_STAGE` lowered below an item's
+  `min_stage`, while an implementation PR is open with a passing check THEN
+  that PR cannot merge on the stale pass (R6); WHEN the variables are
+  unchanged THEN its pass stands.
+- WHEN a test run modifies a tracked file or creates a trusted-base file in
+  the workspace THEN the job fails before a verdict is computed (R12); WHEN
+  the workspace is unchanged THEN the verdict is computed.
+- WHEN `.coverage` exists before the test step, or changes between the end of
+  the test step and the coverage gate, THEN the job fails (R12); WHEN the
+  gate reads it as the test step left it THEN the verdict is computed.
 - WHEN a PR edits `.github/workflows/loop-scope.yml` THEN the run still uses
   the default branch's copy, and the edit itself is a trusted-base violation.
 - WHEN any `MUT-LOOP-*` mutation is applied THEN its named test goes red.
@@ -230,5 +285,6 @@ the repair sandbox.
 - [ ] `Loop scope check` and `Guard falsifiability probe` are required on
       `dev`, `qa` and `main` with their source pinned, and `CONTRIBUTING.md`
       lists both.
-- [ ] The R2 and R10 results are recorded in this spec.
+- [ ] The R2, R6 (stale pass), R10 and R12 results are recorded in this
+      spec.
 - [ ] CHANGELOG updated, naming the tests that lock this in.
