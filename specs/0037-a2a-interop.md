@@ -1,6 +1,6 @@
 # Spec-0037: Agent2Agent (A2A) interoperability as an opt-in boundary adapter
 
-- **Status:** Draft — design recorded; no-go 2026-12-07, implementation deferred (see "Go / no-go gate")
+- **Status:** In progress — go 2026-12-15 for Phase 1 (server); Phase 2 (client) deferred (see "Go / no-go gate" and "Phase 1 as built")
 - **Linked ADR:** ADR-0037
 - **Linked CHANGELOG entry:** `[Unreleased]` › `Added — A2A interoperability decision record (ADR-0037)`
 
@@ -66,6 +66,58 @@ page. It does not override the deferral.
 - Must remain **additive & default-OFF**: `MANGOMAS_A2A__ENABLED=false` keeps
   the route table, the OpenAPI snapshot and `import mangomas` byte-identical
   (no `a2a` import on the disabled path).
+
+## Phase 1 as built (2026-12-15)
+
+Implementation against `a2a-sdk` 1.4.1 refined the requirements above. Where
+this section and an earlier line disagree, this section holds for Phase 1.
+
+- **One A2A agent per exposed agent** (refines R2). Each name in
+  `EXPOSE_AGENTS` is served at `/a2a/<name>`, with its own card at
+  `/a2a/<name>/.well-known/agent-card.json` and a single skill whose `id` is
+  the registry name. A generic A2A client needs no Mango-specific selector.
+- **`dispatch` only** (refines R2). Every message is one `Orchestrator.dispatch`,
+  because only `dispatch` applies the per-step timeout, `VALIDATE_OUTPUT`,
+  CognitiveSignal emission and failure recording. `SendStreamingMessage` and
+  `SubscribeToTask` work and carry task events, not tokens.
+- **Where it lives** (refines "Protocol / contract impact"). The façade is
+  `src/mangomas/api/a2a/` (`card`, `mapping`, `executor`, `router`): every
+  module needs the SDK and it is an HTTP boundary, so there is no top-level
+  `src/mangomas/a2a/` package. `api/app.py` imports it only inside
+  `_install_a2a`, when enabled, so a disabled app never loads the SDK.
+- **Refusals happen before the SDK.** An unexposed or unknown agent gets the
+  standard 404 envelope from our route, so no task is stored; a misnamed
+  `EXPOSE_AGENTS` entry fails `build_orchestrator` (`composition/a2a.py`). The
+  SDK does not reject non-text parts, so the executor raises
+  `ContentTypeNotSupportedError` before creating a task.
+- **Ownership is the tenant** (refines R4). A call-context builder binds each
+  call to the tenant `TenancyMiddleware` set, the task store is keyed by it,
+  and the executor binds it again around `dispatch`. Another tenant's task is
+  reported as *not found*, not as an authorization error, so ids cannot be
+  probed. With tenancy off every caller shares the `default` scope. The
+  tenant header is client-asserted (ADR-0033): this partitions tasks, it does
+  not authorise them.
+- **Failures** (refines the test plan). A `MangomasError` ends the task
+  `failed` with `"<code>: <message>"` and never its `detail`; any other
+  exception ends it `failed` with fixed text and is logged.
+- **Card honesty.** `streaming` true, push notifications false; security
+  schemes (bearer and `X-API-Key`, the two `require_auth` accepts) only when
+  auth is enabled. Auth is not forced on, matching `/agents/{name}/invoke`.
+- **Observability** (refines R7). The existing middleware already handles
+  `X-Request-ID` and `traceparent`; mirroring them into message metadata is
+  not done in Phase 1. The SDK's legacy tracer, deprecated and on by default,
+  is switched off unless the operator sets
+  `OTEL_INSTRUMENTATION_A2A_SDK_ENABLED`.
+- **Configuration** (refines the env table). Phase 1 has four settings:
+  `ENABLED`, `PUBLIC_URL`, `EXPOSE_AGENTS`, `MAX_TASKS`. `PATH_PREFIX` was
+  speculative; `TASK_STORE` and `TASK_TTL_SECONDS` are replaced by
+  `MAX_TASKS` (finished tasks kept per process, oldest evicted first); the
+  `PEERS`/`PEER_*`/`TRUST_ANCHOR_*` rows return with Phase 2.
+- **Dependency.** `a2a = ["a2a-sdk[http-server]>=1.4,<2"]`, also in `dev` so
+  CI measures `api/a2a/`. Not in `requirements.lock` or the Cloud Run image:
+  serving A2A from Cloud Run is a follow-up.
+- **Not in Phase 1:** token streaming, the Phase 2 client, push
+  notifications, the `RUN_A2A` live suite.
 
 ## Scenarios (WHEN/THEN)
 
@@ -176,11 +228,18 @@ keeps the bespoke SSE (ADR-0038 §5). Re-opening needs one of the two
 conditions above and a fresh check of the A2A spec and `a2a-sdk` versions
 (research dated 2026-10).
 
+**Outcome, 2026-12-15 — go, Phase 1 (server) only.** Condition 1 holds: the
+Mango Code Agent Harness needs to call Mango-Mas agents over A2A (owner
+determination; the harness repository is not visible from this one). The
+direction is harness → Mango-Mas, so INV-16 (ADR-0029) is untouched. The SDK
+was re-checked at 1.4.1 (see "Phase 1 as built"). Condition 2 does not hold,
+so Phase 2 stays deferred.
+
 ## Acceptance criteria
 
 - [x] Design reviewed (SDLC / AI-ML / Product panel + independent reviewer; see ADR-0037).
-- [ ] Go / no-go gate met and recorded.
-- [ ] Feature off by default → no behaviour change (test proves it).
-- [ ] Feature on via env → documented behaviour (self-interop test proves it).
+- [x] Go / no-go gate met and recorded (Phase 1, 2026-12-15).
+- [x] Feature off by default → no behaviour change (`tests/a2a/test_a2a_units.py`, `tests/a2a/test_a2a_server.py`).
+- [x] Feature on via env → documented behaviour (self-interop test: `tests/a2a/test_a2a_server.py`).
 - [ ] `ruff`, `mypy`, `pytest` (95% gate), `frontmatter-lint`, `protected-paths` clean.
 - [ ] CHANGELOG updated; ADR-0037 moves from Proposed to Accepted.

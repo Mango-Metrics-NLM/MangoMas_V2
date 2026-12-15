@@ -169,7 +169,9 @@ e2e against LM Studio and a network assertion of zero harness connections.
 - Approval inbox and identity (D-3) — ADR-0038 §4; re-opening needs a harness
   DEC amending DEC-065.
 - A2A adoption (D-4) — no-go 2026-12-07; spec-0037 stays Draft (see its
-  "Go / no-go gate").
+  "Go / no-go gate"). Update 2026-12-15: go for Phase 1 (an A2A server for
+  the Mango Code Agent Harness). Studio v1 still uses the bespoke SSE, so D-4
+  stands.
 - planlint in MangoMAS (D-5) — its own spec after `specs/README.md` is amended.
 - `GET /llm/profiles` reporting the effective model per agent — not in R6;
   would need a per-agent projection and is a separate ask.
