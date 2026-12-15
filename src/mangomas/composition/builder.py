@@ -22,6 +22,7 @@ from mangomas.composition._registries import (
     embedding_registry,
     llm_registry,
 )
+from mangomas.composition.a2a import check_a2a_exposure
 from mangomas.composition.agents import (
     STRUCTURED_AGENT_FIELDS_EXTRAS_KEY,
     structured_agent_schemas_for_instances,
@@ -236,6 +237,7 @@ def build_orchestrator(settings: Settings | None = None) -> Orchestrator:
     # is what gives a discovered structured agent the same two acceptance guards a
     # built-in gets; the import-time constant covers built-ins alone.
     ctx.extras[STRUCTURED_AGENT_FIELDS_EXTRAS_KEY] = structured_agent_schemas_for_instances(built)
+    check_a2a_exposure(cfg.a2a, orch.list_agents())
 
     logger.info("Orchestrator ready with agents: %s", orch.list_agents())
     return orch
