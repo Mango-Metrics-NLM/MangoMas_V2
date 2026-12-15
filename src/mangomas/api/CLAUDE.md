@@ -21,6 +21,7 @@ flowchart LR
   app --> auth["auth.py"]
   app --> health["health.py"]
   app --> trace["tracing.py"]
+  app -. "MANGOMAS_A2A__ENABLED" .-> a2a["a2a/"]
   routes --> models["models.py"]
   app --> orch["Orchestrator"]
 ```
@@ -34,6 +35,7 @@ flowchart LR
 | Streaming frames in `routes/agents.py` | `mango-sse-streamer` | — |
 | Request/response DTO evolution | `mango-schema-evolution` | — |
 | The status table in `errors.py` | `mango-error-taxonomy-dev` | `mango-error` |
+| The opt-in A2A server façade in `a2a/` (spec-0037) | `mango-api-impl-dev` | — |
 
 ## Invariants
 
@@ -63,6 +65,11 @@ load-bearing rather than cosmetic.
 - The error handler walks the exception MRO and picks the most specific status,
   so a new subclass inherits a sane mapping instead of falling to 500.
 - Route handlers raise typed errors; they never build a status code by hand.
+- `a2a/` is imported only inside `_install_a2a`, after `app.state.auth` is
+  resolved and only when `MANGOMAS_A2A__ENABLED` is true: a disabled app
+  never loads the SDK (`tests/a2a/test_a2a_units.py` checks this in a fresh
+  interpreter). Its routes stay out of OpenAPI, and its JSON-RPC route carries
+  `Depends(require_auth)` like every data route.
 
 ## Boundaries
 
@@ -80,5 +87,6 @@ load-bearing rather than cosmetic.
 ```bash
 python -m pytest tests/test_api.py -q
 python -m pytest tests/test_errors.py -q
+python -m pytest tests/a2a -q
 make typecheck
 ```

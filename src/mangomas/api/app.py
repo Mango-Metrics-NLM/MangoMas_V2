@@ -10,6 +10,7 @@ re-exported here permanently (ADR-0019).
 
 from __future__ import annotations
 
+import importlib.util
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -47,6 +48,7 @@ from mangomas.api.routes import (
 from mangomas.api.tracing import TraceMiddleware
 from mangomas.composition import build_orchestrator, ensure_secrets_provider
 from mangomas.config import get_settings
+from mangomas.errors import ConfigError
 from mangomas.telemetry import configure_metrics, configure_telemetry
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -105,6 +107,35 @@ def _install_tenancy(app: FastAPI) -> None:
     cfg = get_settings().tenancy
     if cfg.enabled:
         app.add_middleware(TenancyMiddleware, header=cfg.header, default=cfg.default)
+
+
+# The import name of the optional SDK behind ``mangomas[a2a]``.
+_A2A_SDK_MODULE = "a2a"
+
+
+def _install_a2a(app: FastAPI) -> None:
+    """Mount the opt-in A2A routes (no-op, and no SDK import, when disabled).
+
+    Called after ``app.state.auth`` is resolved, because each Agent Card states
+    whether ``require_auth`` guards its endpoint (spec-0037).
+    """
+    cfg = get_settings().a2a
+    if not cfg.enabled:
+        return
+    if importlib.util.find_spec(_A2A_SDK_MODULE) is None:
+        raise ConfigError(
+            "MANGOMAS_A2A__ENABLED=true needs the A2A SDK: pip install 'mangomas[a2a]'"
+        )
+    from mangomas.api.a2a import build_a2a_router  # noqa: PLC0415 — loads the SDK
+
+    app.include_router(
+        build_a2a_router(
+            cfg,
+            orchestrator=lambda: app.state.orchestrator,
+            version=_package_version(),
+            auth_enabled=app.state.auth.enabled,
+        )
+    )
 
 
 # ── Lifespan ──────────────────────────────────────────────────────────────────
@@ -192,6 +223,7 @@ def create_app(orchestrator: Orchestrator | None = None) -> FastAPI:
     app.include_router(build_agent_router(api_cfg))
     app.include_router(build_workflow_router())
     app.include_router(build_llm_router())
+    _install_a2a(app)
 
     return app
 

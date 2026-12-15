@@ -24,7 +24,12 @@ logger = logging.getLogger(__name__)
 if TYPE_CHECKING:  # pragma: no cover
     from mangomas.config import Settings
 
-_BEARER_PREFIX = "Bearer "
+# The two credentials :func:`require_auth` accepts. Public so the A2A Agent
+# Card declares exactly these, with no second spelling to drift.
+BEARER_SCHEME = "Bearer"
+API_KEY_HEADER = "X-API-Key"
+_AUTHORIZATION_HEADER = "Authorization"
+_BEARER_PREFIX = f"{BEARER_SCHEME} "
 
 # Credentials are compared as *bytes*, and each side is re-encoded with the
 # inverse of the decode that produced its ``str`` — so the comparison is over
@@ -103,10 +108,10 @@ def resolve_auth_state(settings: Settings) -> AuthState:
 
 def _extract_token(request: Request) -> str | None:
     """Return the presented token from ``Authorization: Bearer`` or ``X-API-Key``."""
-    authorization = request.headers.get("Authorization")
+    authorization = request.headers.get(_AUTHORIZATION_HEADER)
     if authorization and authorization.startswith(_BEARER_PREFIX):
         return authorization[len(_BEARER_PREFIX) :].strip() or None
-    api_key = request.headers.get("X-API-Key")
+    api_key = request.headers.get(API_KEY_HEADER)
     if api_key:
         return api_key.strip() or None
     return None
