@@ -1621,6 +1621,114 @@
         "-o",
         "addopts="
       ]
+    },
+    {
+      "id": "MUT-0037-01",
+      "path": "src/mangomas/api/a2a/card.py",
+      "fixed": "        capabilities=AgentCapabilities(streaming=True, push_notifications=False),",
+      "defect": "        capabilities=AgentCapabilities(streaming=False, push_notifications=False),",
+      "gate": [
+        "{python}",
+        "-m",
+        "pytest",
+        "tests/a2a/test_a2a_server.py::test_card_advertises_what_the_server_enforces",
+        "-q",
+        "--tb=no",
+        "-p",
+        "no:cacheprovider",
+        "-o",
+        "addopts="
+      ]
+    },
+    {
+      "id": "MUT-0037-02",
+      "path": "src/mangomas/api/a2a/router.py",
+      "fixed": "    @router.post(\"/{agent}\", include_in_schema=False, dependencies=[Depends(require_auth)])",
+      "defect": "    @router.post(\"/{agent}\", include_in_schema=False)",
+      "gate": [
+        "{python}",
+        "-m",
+        "pytest",
+        "tests/a2a/test_a2a_server.py::test_rpc_is_guarded_and_card_is_public",
+        "-q",
+        "--tb=no",
+        "-p",
+        "no:cacheprovider",
+        "-o",
+        "addopts="
+      ]
+    },
+    {
+      "id": "MUT-0037-03",
+      "path": "src/mangomas/api/a2a/router.py",
+      "fixed": "    return context.tenant",
+      "defect": "    return \"\"",
+      "gate": [
+        "{python}",
+        "-m",
+        "pytest",
+        "tests/a2a/test_a2a_units.py::test_store_is_partitioned_by_tenant",
+        "-q",
+        "--tb=no",
+        "-p",
+        "no:cacheprovider",
+        "-o",
+        "addopts="
+      ]
+    },
+    {
+      "id": "MUT-0037-04",
+      "path": "src/mangomas/config/a2a.py",
+      "fixed": "            if not self.expose_agents:",
+      "defect": "            if False:",
+      "gate": [
+        "{python}",
+        "-m",
+        "pytest",
+        "tests/a2a/test_a2a_settings.py::test_enabled_requires_exposed_agents",
+        "-q",
+        "--tb=no",
+        "-p",
+        "no:cacheprovider",
+        "-o",
+        "addopts="
+      ]
+    },
+    {
+      "id": "MUT-0037-05",
+      "path": "src/mangomas/composition/a2a.py",
+      "fixed": "    if unknown:",
+      "defect": "    if False:",
+      "gate": [
+        "{python}",
+        "-m",
+        "pytest",
+        "tests/a2a/test_a2a_composition.py::test_unknown_agent_fails_naming_it",
+        "-q",
+        "--tb=no",
+        "-p",
+        "no:cacheprovider",
+        "-o",
+        "addopts="
+      ]
+    },
+    {
+      "id": "MUT-0037-06",
+      "path": "src/mangomas/api/a2a/mapping.py",
+      "fixed": "        return f\"{exc.code}: {exc}\"",
+      "defect": "        return f\"{exc.code}: {exc} {exc.detail}\"",
+      "gate": [
+        "{python}",
+        "-m",
+        "pytest",
+        "tests/a2a/test_a2a_units.py::test_every_typed_error_reports_its_code_and_hides_detail",
+        "-q",
+        "--tb=no",
+        "-p",
+        "no:cacheprovider",
+        "-o",
+        "addopts="
+      ]
     }
   ]
 }
