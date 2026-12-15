@@ -61,6 +61,9 @@ dev = [
     "asyncpg>=0.29",
     # testcontainers 4.x ships the postgres helper inline (no extras needed).
     "testcontainers>=4.7",
+    # The A2A server's tests run in the default suite (spec-0037), so its
+    # optional SDK is part of the dev environment. Keep in step with [a2a].
+    "a2a-sdk[http-server]>=1.4,<2",
 ]
 # Vertex AI provider — install with `pip install 'mangomas[vertex]'`.
 # Required runtime SDK; the adapter lazy-imports it so it remains optional.
@@ -87,6 +90,12 @@ rag = [
 # rewrite to keep the trace/score surface stable.
 langfuse = [
     "langfuse>=2,<3",
+]
+# Agent2Agent server (spec-0037 Phase 1) — `pip install 'mangomas[a2a]'`.
+# Imported only when MANGOMAS_A2A__ENABLED=true. Pinned below 2 because the
+# SDK broke compatibility between majors (0.3 -> 1.0).
+a2a = [
+    "a2a-sdk[http-server]>=1.4,<2",
 ]
 # GCP Secret Manager provider + Cloud Trace exporter — `pip install 'mangomas[gcp]'`.
 gcp = [
@@ -315,8 +324,21 @@ module = [
     # gate (tests/rag/test_device_resolution_gpu.py) imports it directly.
     "torch",
     "torch.*",
+    # a2a-sdk arrives with the a2a extra (spec-0037). CI installs it via
+    # [dev] and type-checks against its stubs; the pre-commit hook does not.
+    "a2a",
+    "a2a.*",
 ]
 ignore_missing_imports = true
+
+# Without the SDK (the pre-commit hook), its classes resolve to Any, so
+# subclassing them and returning their values trip --strict. With it (CI's
+# authoritative mypy) they are real types and these settings change nothing,
+# so no ignore or cast is needed.
+[[tool.mypy.overrides]]
+module = ["mangomas.api.a2a.*"]
+disallow_subclassing_any = false
+warn_return_any = false
 
 # Test modules use untyped third-party decorators (respx.mock, pytest fixtures
 # whose return types mypy can't infer with --strict). Loosen the strictest
