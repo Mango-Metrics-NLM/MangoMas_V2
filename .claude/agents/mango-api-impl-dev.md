@@ -31,6 +31,9 @@ adding a tunable — do not restate either here.
   provider-profile roster (spec-0040); the selection check the agent and
   workflow routes run before dispatch imports `select_llm_profile` from
   `mangomas.composition`, never from `agents/`
+- `src/mangomas/api/a2a/` — the opt-in Agent2Agent server (spec-0037 Phase 1):
+  per-agent cards and guarded JSON-RPC routes over `Orchestrator.dispatch`,
+  mounted by `_install_a2a` only when `MANGOMAS_A2A__ENABLED` is true
 - `src/mangomas/tenancy.py` — the tenant `ContextVar` `TenancyMiddleware`
   writes and the storage layer filters on (ADR-0017). Carries a 100%
   coverage floor

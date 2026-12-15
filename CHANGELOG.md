@@ -9,6 +9,25 @@ Versioning: [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added — A2A server, Phase 1 (spec-0037 / ADR-0037)
+
+- Opt-in Agent2Agent server over the orchestrator, default-off
+  (`MANGOMAS_A2A__ENABLED`; extra `mangomas[a2a]`, `a2a-sdk[http-server]>=1.4,<2`).
+  Each agent in `MANGOMAS_A2A__EXPOSE_AGENTS` is served at `/a2a/<name>`
+  (JSON-RPC, behind `require_auth`) with its Agent Card at
+  `/a2a/<name>/.well-known/agent-card.json`. Messages run through
+  `Orchestrator.dispatch`; tasks are partitioned by tenant; non-text parts
+  are refused; a failure reports the error code, never its `detail`.
+- Go recorded 2026-12-15 for Phase 1 (consumer: the Mango Code Agent
+  Harness); the 2026-12-07 no-go entry below stands as history. ADR-0037 is
+  Accepted for Phase 1; Phase 2 (the client) stays deferred.
+- Disabled, the app is unchanged: the SDK is never imported and the OpenAPI
+  schema is identical with the flag on or off. A misnamed exposed agent
+  fails startup. Not yet in the Cloud Run image.
+- Locked in by `tests/a2a/` (official-client round trip, auth, tenancy,
+  card, failure mapping, store eviction, disabled path) and guard-probe
+  entries `MUT-0037-01`…`06`.
+
 ### Fixed — Signal producer probe, `.env.example` values (salvage of PR #102)
 
 - `composition/signal.py` now fails the build with `ConfigError` when
