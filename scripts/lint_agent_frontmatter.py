@@ -111,7 +111,10 @@ MIN_SKILL_FILES: Final[int] = 1
 # the floor at a different corpus size, never for switching the guard off.
 MIN_FLOOR_LOWER_BOUND: Final[int] = 1
 
-_DEFAULT_PYPROJECT_PATH: Final[Path] = Path("pyproject.toml")
+# Anchored to this file, not the cwd: the hook modes run from whatever
+# directory the Claude Code session is in, and a cwd-relative read from a
+# subdirectory silently swapped the live table for the fallback below.
+_DEFAULT_PYPROJECT_PATH: Final[Path] = Path(__file__).resolve().parent.parent / "pyproject.toml"
 
 # Defined before _load_governance() (called below, at import time) needs it
 # for its fallback-path warning.
