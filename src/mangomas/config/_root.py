@@ -11,6 +11,7 @@ from typing import Literal
 from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from mangomas.config.a2a import A2ASettings
 from mangomas.config.agents import AgentSettings, LoopSettings
 from mangomas.config.api import APISettings, AuthSettings, TenancySettings
 from mangomas.config.evaluation import EvalSettings
@@ -65,6 +66,7 @@ class Settings(BaseSettings):
     eval: EvalSettings = Field(default_factory=EvalSettings)
     workflow: WorkflowSettings = Field(default_factory=WorkflowSettings)
     signal: SignalSettings = Field(default_factory=SignalSettings)
+    a2a: A2ASettings = Field(default_factory=A2ASettings)
 
     # Set to True (MANGOMAS_DISCOVERY_ENABLED=true) to enable entry-point-based
     # plugin discovery for eval components (mangomas.eval.*) and agents

@@ -39,6 +39,7 @@ _CONFIG_SUBMODULES: tuple[str, ...] = (
     "repair",
     "workflow",
     "signal",
+    "a2a",
     "_root",
 )
 

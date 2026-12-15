@@ -64,6 +64,7 @@ _FACADES: dict[str, tuple[str, ...]] = {
     "mangomas.config": (
         "_root",
         "_shared",
+        "a2a",
         "agents",
         "api",
         "evaluation",

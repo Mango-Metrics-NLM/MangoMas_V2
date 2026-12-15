@@ -504,6 +504,8 @@ _ILLUSTRATIVE_OVERRIDES: frozenset[tuple[str, str]] = frozenset(
         ("MANGOMAS_SECRETS__PROVIDER", "gcp"),
         ("MANGOMAS_API__CORS_ALLOW_ORIGINS", '["https://app.example.com"]'),
         ("MANGOMAS_API__CORS_ALLOW_METHODS", '["GET","POST"]'),
+        # Required non-empty when A2A is enabled, so the example must name agents.
+        ("MANGOMAS_A2A__EXPOSE_AGENTS", '["planner","reviewer"]'),
     }
 )
 

@@ -116,6 +116,8 @@ src/mangomas/
 │   │                   LLMProfileSummary / LLMProfilesResponse)
 │   ├── middleware/     MaxBodySize, ConcurrencyLimit, Tenancy, AccessLog
 │   │                   (ADR-0019 facade; install order unchanged)
+│   ├── a2a/            Opt-in A2A server (spec-0037): card, mapping, executor,
+│   │                   router; imported only when MANGOMAS_A2A__ENABLED=true
 │   └── routes/         Endpoint routers by resource
 │       ├── agents.py   invoke, stream endpoints (dispatches to orchestrator)
 │       ├── system.py   /health + /healthz, /ready + /readyz, GET /agents
@@ -138,7 +140,7 @@ src/mangomas/
 ├── config/         Pydantic-settings, one module per domain behind a
 │                   permanent re-export facade (ADR-0019 / spec-0015):
 │                   llm, storage, api, rag, observability, agents, secrets,
-│                   evaluation, harness, workflow, _root (Settings aggregate)
+│                   evaluation, harness, workflow, a2a, _root (Settings aggregate)
 ├── errors.py       Typed error hierarchy (MangomasError subclasses)
 ├── registry.py     Registry[T] — generic, protocol-checked provider store
 ├── telemetry/      OpenTelemetry, one module per dependency layer behind a
@@ -290,6 +292,10 @@ All settings are env-driven with prefix `MANGOMAS_`:
 | `MANGOMAS_SIGNAL__POLICY_SNAPSHOT_HASH` | `sha256:b2fecba717580bca4de7ad91980a40635159aa8adcebf62822ba11e4a8084349` | Default `sha256:` digest of `policy_id:policy_version`; rebinds when only id/version change. **Provenance label, not attestation** — a checksum of two env vars, not of a policy document (ADR-0033) |
 | `MANGOMAS_SIGNAL__HTTP_URL` | _(none)_ | Optional harness ingest URL; JSONL is always written when enabled |
 | `MANGOMAS_SIGNAL__HTTP_TIMEOUT_SECONDS` | `5.0` | Timeout for the optional HTTP sink |
+| `MANGOMAS_A2A__ENABLED` | `false` | Mount the A2A server: one A2A agent per exposed name at `/a2a/<name>` with its Agent Card at `/a2a/<name>/.well-known/agent-card.json` (spec-0037 Phase 1 / ADR-0037). Needs `pip install 'mangomas[a2a]'`; disabled, the SDK is never imported |
+| `MANGOMAS_A2A__PUBLIC_URL` | _(none)_ | Base URL written into each card; required when enabled (http(s) with a host — it cannot be inferred behind a proxy) |
+| `MANGOMAS_A2A__EXPOSE_AGENTS` | `[]` | Agents published over A2A; required non-empty when enabled, and every name must be registered or startup fails |
+| `MANGOMAS_A2A__MAX_TASKS` | `1000` | Tasks kept in the per-process store; finished ones beyond this are evicted oldest-first (`>= 1`) |
 | `MANGOMAS_REPAIR__ORACLE_ISOLATION` | `none` | Repair-loop oracle isolation policy (`none` \| `required`; `required` fails closed in `composition.repair.build_oracle_isolation` when no sandbox backend is available; spec-0044 / ADR-0040) |
 | `MANGOMAS_REPAIR__ORACLE_BACKEND` | `auto` | Oracle isolation backend (`auto` \| `docker` \| `wsl`; `auto` probes `docker` then `wsl`) |
 | `MANGOMAS_REPAIR__ORACLE_IMAGE` | `mangomas:oracle` | Docker image for `DockerIsolationBackend` (`make oracle-image`, built with the `dev` extra) |

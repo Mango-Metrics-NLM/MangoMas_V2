@@ -32,6 +32,21 @@ from mangomas.config._shared import (
 from mangomas.config._shared import (
     DEFAULT_VERTEX_LOCATION as DEFAULT_VERTEX_LOCATION,
 )
+from mangomas.config.a2a import (
+    DEFAULT_A2A_ENABLED as DEFAULT_A2A_ENABLED,
+)
+from mangomas.config.a2a import (
+    DEFAULT_A2A_EXPOSE_AGENTS as DEFAULT_A2A_EXPOSE_AGENTS,
+)
+from mangomas.config.a2a import (
+    DEFAULT_A2A_MAX_TASKS as DEFAULT_A2A_MAX_TASKS,
+)
+from mangomas.config.a2a import (
+    DEFAULT_A2A_PUBLIC_URL as DEFAULT_A2A_PUBLIC_URL,
+)
+from mangomas.config.a2a import (
+    A2ASettings as A2ASettings,
+)
 from mangomas.config.agents import (
     DEFAULT_LOOP_MAX_STEPS as DEFAULT_LOOP_MAX_STEPS,
 )
@@ -502,6 +517,10 @@ from mangomas.config.workflow import (
 )
 
 __all__ = [
+    "DEFAULT_A2A_ENABLED",
+    "DEFAULT_A2A_EXPOSE_AGENTS",
+    "DEFAULT_A2A_MAX_TASKS",
+    "DEFAULT_A2A_PUBLIC_URL",
     "DEFAULT_API_CORS_ALLOW_CREDENTIALS",
     "DEFAULT_API_CORS_ALLOW_HEADERS",
     "DEFAULT_API_CORS_ALLOW_METHODS",
@@ -638,6 +657,7 @@ __all__ = [
     "MAX_SIGNAL_TTL_SECONDS",
     "MIN_REPAIR_ORACLE_PIDS_LIMIT",
     "TOOL_TRACE_ARGUMENT_MODES",
+    "A2ASettings",
     "APISettings",
     "AgentSettings",
     "AuthSettings",
