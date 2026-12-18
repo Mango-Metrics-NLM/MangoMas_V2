@@ -9,6 +9,47 @@ Versioning: [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed — Loop specs refined after review (spec-0052..0055)
+
+- Docs only; no code, test, CI or configuration change. Five gaps found in
+  review of the Draft loop specs are closed in the requirements: spec-0052
+  gains R12 (verifier integrity: code under test must not be able to alter
+  the files a verdict is computed from, including untracked verdict artifacts
+  such as `.coverage`), widens R5 so a proposal branch may
+  not add any trusted-base tool-configuration or startup-hook file, and makes
+  a scope-check pass valid only for the `LOOP_ENABLED` / `LOOP_STAGE` values
+  it was computed under (R6); spec-0053 R5 and spec-0054 R4 limit red-first
+  to proposals that add a contract directory, so an activation-only proposal
+  must pass instead; spec-0055 R5–R7 count only PRs whose 14-day
+  escaped-defect window has closed and report the rest as pending.
+
+### Changed — A2A go / no-go recorded: no-go (spec-0037 / ADR-0037)
+
+- Docs only; no code, test, CI or configuration change. spec-0037's
+  "Go / no-go gate" records the outcome (no-go, 2026-12-07): neither gate
+  condition holds and both earlier deferrals stand, since milestone C4 has
+  not run. The spec stays Draft and ADR-0037 stays Proposed, its status line
+  dated. Decision D-4 of the Studio two-plane delivery plan is Settled:
+  Studio v1 keeps the bespoke SSE.
+
+### Added — Governed self-improvement loop: decision records (ADR-0042 / spec-0052..0055)
+
+- Docs only; no code, test, CI or configuration change. A deep dive checks a
+  proposal to let MangoMas improve its own repository in a loop against the
+  code and the 2025–26 literature, and records the resulting design.
+  ADR-0042 (Proposed): agents propose, code from the base branch verifies, the
+  maintainer promotes. Draft specs: 0052 (trusted base and base-anchored scope
+  check), 0053 (machine-readable backlog), 0054 (architecture-proposal
+  pipeline, the propose stage) and 0055 (evidence ledger and false-accept
+  rate). References: `docs/analysis/20261123-self-improvement-loop-deep-dive.md`,
+  `docs/plans/20261123T000000Z-governed-self-improvement-loop-plan.md`,
+  `docs/adr/0042-governed-self-improvement-loop.md`. Locked in by
+  `tests/tooling/test_decision_record_numbering.py` (record numbering) and
+  `tests/tooling/test_doc_links.py` (links in `NEXT_STEPS.md` and
+  `specs/README.md`).
+
+## [0.5.1] — 2026-11-21
+
 ### Fixed — Origin-delta AQA hardening, NumPy scalar safety & boolean edge cases (`2026-11-20`)
 
 - Import-order / lazy-import lint parity (`D-1`, `scripts/_logging.py`, `tests/harness/test_isolation.py`): parenthesized multi-line lazy import with `# noqa: PLC0415` and hoisted `reject_candidate_python_startup_hooks` to fix `ruff I001`.
@@ -2292,7 +2333,8 @@ accepted by code or configuration.
 
 ---
 
-[Unreleased]: https://github.com/Mango-Metrics-NLM/MangoMas_V2/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/Mango-Metrics-NLM/MangoMas_V2/compare/v0.5.1...HEAD
+[0.5.1]: https://github.com/Mango-Metrics-NLM/MangoMas_V2/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/Mango-Metrics-NLM/MangoMas_V2/releases/tag/v0.5.0
 [0.4.0]: https://github.com/Mango-Metrics-NLM/MangoMas_V2/releases/tag/v0.4.0
 [0.3.1]: https://github.com/Mango-Metrics-NLM/MangoMas_V2/releases/tag/v0.3.1

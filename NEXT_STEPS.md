@@ -8,6 +8,41 @@ extension, backwards-compatible contracts.
 
 ---
 
+## Overlay: Governed self-improvement loop — decision records (2026-11-23, ADR-0042 Proposed)
+
+A proposal to let MangoMas improve its own repository in a loop was checked
+against the code and the 2025–26 literature
+([deep dive](docs/analysis/20261123-self-improvement-loop-deep-dive.md)).
+Verdict: do not close the loop until acceptance is computed by something the
+loop cannot influence. [ADR-0042](docs/adr/0042-governed-self-improvement-loop.md)
+(Proposed) records the design: agents propose, code from the base branch
+verifies, the maintainer promotes. The
+[delivery plan](docs/plans/20261123T000000Z-governed-self-improvement-loop-plan.md)
+sequences M1–M8; nothing after M0 starts until the ADR is accepted.
+
+Next, in order:
+
+1. M1 — trusted base and a scope check anchored on the default branch
+   ([spec-0052](specs/0052-loop-trusted-base-scope-check.md)).
+2. M2 — machine-readable backlog
+   ([spec-0053](specs/0053-machine-readable-backlog.md)).
+3. M3 — the propose stage, an architecture-proposal pipeline ending in human
+   approval ([spec-0054](specs/0054-architecture-proposal-pipeline.md)).
+4. M4 — evidence ledger and the false-accept rate
+   ([spec-0055](specs/0055-loop-evidence-ledger.md)).
+
+Corrections to the proposal, recorded so they are not re-litigated: the
+mutation proof already runs in CI (`Guard falsifiability probe`, 84 manifest
+entries); loop acceptance already parses JSON (`json_field`); composite loop
+bodies have two blockers, not one: a loop body is a single agent name, and a
+sequence cannot be a step (`WorkflowStep` excludes `SequenceNode`).
+
+Admin actions (repository settings, not files): confirm which checks are
+required on `dev`, `qa` and `main`; add `Guard falsifiability probe` now and
+`Loop scope check` after M1, each with its source pinned to GitHub Actions.
+
+---
+
 ## Overlay: Soft-deploy mangomas-dev live + honest v0.5.0 (2026-11-20)
 
 Shipped: billing + GCP slice + WIF smoke, `/health`+`/ready` probes (Cloud Run
@@ -18,8 +53,8 @@ annotated tag `v0.4.0` @ `e4139d6` (no Release), GitHub Release `v0.5.0` with
 **prod deploy gated** until prod GCP secrets exist. A5 = agent-target profile
 only; **A5b** pipeline/fan_out deferred (`mango-eval-dev`).
 
-Follow-ups (updated on `sdlc/origin-delta-aqa-20261120`):
-- **Completed:** Decomposed `scripts/verify_gcp_prerequisites.py` (`_gcp_preflight_plan.py`, `_gcp_preflight_probes.py`, plus existing `_gcp_postgres_probe.py`) and `scripts/deploy_environment.py` (`_deploy_registry.py`, `_deploy_render.py`) behind permanent facades; extracted reusable skills `mango-soft-deploy` and `mango-supply-chain` (`mango-ci-dev`) with deterministic corpus partition/link guards; fixed AQA `D-1..D-6` (`eval/gate.py`, `eval/runner.py`, `eval/_serialize.py`, `eval/scorers/llm_judge.py`, `harness/repair_sandbox.py`, `_deploy_registry.py`) and synced C1/C4, `.dockerignore`, `.gitleaks.toml`, `CHANGELOG.md`, `regression.md`, and `rca-20261120.md`.
+Follow-ups (updated on `sdlc/release-0.5.1`):
+- **Completed (`dev` → `qa` → `main` promoted):** Decomposed `scripts/verify_gcp_prerequisites.py` (`_gcp_preflight_plan.py`, `_gcp_preflight_probes.py`, plus existing `_gcp_postgres_probe.py`) and `scripts/deploy_environment.py` (`_deploy_registry.py`, `_deploy_render.py`) behind permanent facades; extracted reusable skills `mango-soft-deploy` and `mango-supply-chain` (`mango-ci-dev`) with deterministic corpus partition/link guards; fixed AQA `D-1..D-6` (`eval/gate.py`, `eval/runner.py`, `eval/_serialize.py`, `eval/scorers/llm_judge.py`, `harness/repair_sandbox.py`, `_deploy_registry.py`) and synced C1/C4, `.dockerignore`, `.gitleaks.toml`, `CHANGELOG.md`, `regression.md`, and `rca-20261120.md`. Promoted cleanly via PR #156 (`dev`), PR #157 (`qa`), and PR #158 (`main`), verified with `nightly.yml` multi-branch run `44962784238` and back-merges PR #160/#161 (`00a1f0b`); release branch `sdlc/release-0.5.1` cuts version `0.5.1` (`prod` tag/Release gated pending explicit approval).
 - **Deferred (intentional boundaries):** `src/mangomas/core/orchestrator/_client.py` (protected path requiring `BREAKING-CHANGE` trailer), `A5b` `llm_profile` forwarding in `eval/targets/{pipeline,fan_out}.py`, and remaining backlog skill candidates (`mango-local-e2e`, `mango-contract-sync`, `mango-aqa-pr-handoff` in `docs/tooling/claude-code-ecosystem.md`).
 
 ---

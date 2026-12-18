@@ -2,8 +2,9 @@
 
 ## Status
 
-Proposed — design recorded; implementation gated by spec-0037's go / no-go
-gate. The reliability plan's "revisit after C4" deferral stands.
+Proposed — design recorded, not adopted: spec-0037's go / no-go gate was
+evaluated 2026-12-07 and is unmet (no-go). The reliability plan's "revisit
+after C4" deferral stands.
 
 ## Context
 
