@@ -477,3 +477,91 @@ def test_every_settings_default_is_documented_in_a_table_row() -> None:
         f"Add a row to whichever of {list(ROOT_INSTRUCTION_RELPATHS)} documents that "
         "group, or record the omission in _DEFAULT_UNDOCUMENTED_OK with a reason."
     )
+
+
+# ── .env.example values must not contradict the defaults (spec-0031 S11) ──────
+#
+# The checks above compare the *instruction docs* to the model. Nothing
+# compared `.env.example`'s own values, so it stated `HISTORY_MAX_LIMIT=500`
+# for a field whose default is 1000: a reader who uncommented the line to
+# "restore the default" halved the cap.
+
+# `[ \t]`, never `\s`: under MULTILINE `\s` crosses the newline, and a trailing
+# comment group would then swallow the whole next (commented) line.
+_ENV_LINE_RE = re.compile(r"^#?[ \t]*(MANGOMAS_[A-Z0-9_]+)=(.*?)(?:[ \t]+#.*)?$", re.MULTILINE)
+_UNSET = _render(None)
+# Lines that deliberately show an alternative to a real default. Keyed by
+# (name, value) so an example cannot drift to a different value unreviewed.
+_ILLUSTRATIVE_OVERRIDES: frozenset[tuple[str, str]] = frozenset(
+    {
+        ("MANGOMAS_LLM__PROVIDER", "vertex"),
+        ("MANGOMAS_LLM__MODEL", "gemini-1.5-flash"),
+        ("MANGOMAS_LLM__ALLOWED_MODELS", '["local-model"]'),
+        ("MANGOMAS_LLM__PROVIDER_ALLOWLIST", '["lmstudio","vertex"]'),
+        ("MANGOMAS_DB__PROVIDER", "postgres"),
+        ("MANGOMAS_DB__URL", "postgresql://user:pass@host:5432/mangomas"),
+        ("MANGOMAS_SECRETS__PROVIDER", "gcp"),
+        ("MANGOMAS_API__CORS_ALLOW_ORIGINS", '["https://app.example.com"]'),
+        ("MANGOMAS_API__CORS_ALLOW_METHODS", '["GET","POST"]'),
+    }
+)
+
+
+def _same_value(stated: str, default: str) -> bool:
+    """Equal after doc normalisation, or numerically (`60` is `60.0`)."""
+    if _normalise_documented(stated) == _normalise_documented(default):
+        return True
+    try:
+        return float(stated) == float(default)
+    except ValueError:
+        return False
+
+
+def _contradicted_defaults(text: str) -> list[tuple[str, str, str]]:
+    """Lines of *text* stating a value that differs from a real default.
+
+    A field whose default is unset has no default to contradict, so any
+    example value for it is illustrative by construction. Dict-keyed groups
+    (`MANGOMAS_AGENTS__<NAME>__*`) are not emitted by `_model_defaults`.
+    """
+    model = _model_defaults()
+    return [
+        (name, stated, model[name])
+        for name, stated in _ENV_LINE_RE.findall(text)
+        if name in model
+        and model[name] != _UNSET
+        and not _same_value(stated, model[name])
+        and (name, stated) not in _ILLUSTRATIVE_OVERRIDES
+    ]
+
+
+def test_env_example_values_do_not_contradict_the_defaults() -> None:
+    text = _ENV_EXAMPLE.read_text(encoding="utf-8")
+    assert len(_ENV_LINE_RE.findall(text)) > len(_ILLUSTRATIVE_OVERRIDES), "parsed too few lines"
+    assert _contradicted_defaults(text) == []
+
+
+def test_env_example_value_guard_catches_a_contradiction() -> None:
+    """The three values this guard was written for, plus an allow-listed name
+    whose value drifted: each must be reported."""
+    text = (
+        "# MANGOMAS_API__READY_TIMEOUT_SECONDS=5.0\n"
+        "MANGOMAS_API__HISTORY_DEFAULT_LIMIT=50   # page size\n"
+        "# MANGOMAS_API__HISTORY_MAX_LIMIT=500\n"
+        "# MANGOMAS_DB__PROVIDER=mysql\n"
+        "# MANGOMAS_DB__PROVIDER=postgres\n"
+        "# MANGOMAS_LLM__TIMEOUT_SECONDS=60\n"
+        "# MANGOMAS_EVAL__MIN_PASS_RATE=0.9\n"
+    )
+    assert [name for name, _, _ in _contradicted_defaults(text)] == [
+        "MANGOMAS_API__READY_TIMEOUT_SECONDS",
+        "MANGOMAS_API__HISTORY_DEFAULT_LIMIT",
+        "MANGOMAS_API__HISTORY_MAX_LIMIT",
+        "MANGOMAS_DB__PROVIDER",
+    ]
+
+
+def test_illustrative_overrides_are_all_still_in_use() -> None:
+    """A stale allow-list entry would silently approve a future contradiction."""
+    stated = set(_ENV_LINE_RE.findall(_ENV_EXAMPLE.read_text(encoding="utf-8")))
+    assert stated >= _ILLUSTRATIVE_OVERRIDES
