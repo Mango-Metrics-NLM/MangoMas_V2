@@ -27,7 +27,11 @@ for `make gate`.
 
 ## The one rule that will surprise you
 
-Six files are **protected paths**:
+These core contracts are **protected paths** — and, since
+[ADR-0030](docs/adr/0030-self-protecting-governance-gate.md), so is the
+governance mechanism itself (`.mcp.json`, `pyproject.toml`,
+`scripts/_governance.py`, `scripts/check_protected_paths.py`,
+`sitecustomize.py`, `src/mangomas/harness/governance.py`):
 
 | Path | Why |
 |---|---|
@@ -54,8 +58,7 @@ table, and read from there by both `src/mangomas/harness/governance.py` and
 ## Required GitHub checks (admin)
 
 These jobs must be required status checks on every environment branch —
-`dev`, `qa` and `main` (ADR-0036; `feat/initial-release` until it is renamed to
-`dev`). That is what would have blocked #58 (format + secrets floor) from
+`dev`, `qa` and `main` (ADR-0036). That is what would have blocked #58 (format + secrets floor) from
 merging red. This file cannot flip the GitHub setting — a repo admin has to
 mark them required:
 
@@ -135,6 +138,9 @@ so the failure message makes sense when it arrives.
 | No module-level `mangomas.telemetry.get_tracer` | `tests/test_telemetry.py` AST scan over `src/` |
 | Every source package has a write-capable owning agent | `tests/tooling/test_corpus_contract.py` |
 | Docs' corpus counts, C4 model and coverage-floor table match reality | `tests/tooling/`, `tests/test_check_coverage.py` |
+| Third-party GitHub Actions are pinned to a full commit SHA (`# vX.Y.Z` trail comment); first-party `actions/*` may stay tag-pinned | `tests/deploy/test_workflow_hardening.py` |
+| Every CI job declares a bounded `timeout-minutes`; every workflow declares a `concurrency` group, only `deploy.yml` refuses `cancel-in-progress`, and a `push`-triggered workflow cancels only its `pull_request` runs | `tests/deploy/test_workflow_hardening.py` |
+| CI's `push` and `pull_request` triggers name the same trunk branches, so a PR branch runs the pipeline once | `tests/deploy/test_ci_make_parity.py` |
 
 The full design-rule table, with the mechanism that catches each violation
 (and an honest "code review (prose-only)" where none exists), is in
@@ -147,7 +153,7 @@ The full design-rule table, with the mechanism that catches each violation
 `docs/testing/regression.md` is the reference. The short version:
 
 ```bash
-make test              # unit suite + the global 95% floor
+make test              # unit suite + the global 98% floor
 make coverage          # per-package floors — the authoritative gate
 make gate              # everything CI runs, in CI's order
 ```

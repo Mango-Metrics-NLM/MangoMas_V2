@@ -1,6 +1,6 @@
 # Spec-0037: Agent2Agent (A2A) interoperability as an opt-in boundary adapter
 
-- **Status:** Draft — design recorded; implementation deferred (see "Go / no-go gate")
+- **Status:** Draft — design recorded; no-go 2026-12-07, implementation deferred (see "Go / no-go gate")
 - **Linked ADR:** ADR-0037
 - **Linked CHANGELOG entry:** `[Unreleased]` › `Added — A2A interoperability decision record (ADR-0037)`
 
@@ -164,6 +164,17 @@ Implementation starts when **one** of these holds, recorded on the PR:
 
 Until then this spec stays **Draft** and the reliability plan's "revisit
 after C4" stands.
+
+**Outcome, 2026-12-07 — no-go.** Neither condition holds (owner
+determination). Both earlier deferrals stand: the council "[Reject] A2A this
+quarter" (`docs/analysis/20260912-council-peer-review-rewrite.md`) and
+"revisit after C4" (`docs/plans/20260916T214636Z-reliability-evidence-plan.md`)
+— C4 has not run, so there is no router-eval data to revisit with. This is the
+written go/no-go owed by D-4 / gate G3 of the Studio delivery plan
+(`docs/plans/20261031T000000Z-studio-two-plane-delivery-plan.md`); Studio v1
+keeps the bespoke SSE (ADR-0038 §5). Re-opening needs one of the two
+conditions above and a fresh check of the A2A spec and `a2a-sdk` versions
+(research dated 2026-10).
 
 ## Acceptance criteria
 

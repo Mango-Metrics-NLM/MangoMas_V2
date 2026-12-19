@@ -9,11 +9,13 @@ C4Context
 
   Person(developer, "Developer / User", "Runs queries via the REST API, the chat CLI, or the eval CLI.")
 
+  System_Ext(studio, "MangoMas Studio", "Browser UI (separate repo, dev origin http://localhost:5173). Profile picker, run timeline, workflow and eval viewers over the REST API (ADR-0038). Its contract is pinned in-repo by scripts/studio_consumer_probe.py (spec-0041).")
+
   System(mangomas, "Mango-Mas V2", "Local-first modular agent platform. Orchestrates LLM agents, persists conversation turns, exposes a FastAPI service, and runs offline evaluation through a JSONL dataset harness.")
 
   System_Ext(lmstudio, "LM Studio", "Local LLM server exposing an OpenAI-compatible API on :1234. Default provider for development.")
 
-  System_Ext(vertex, "Vertex AI (optional)", "Google Cloud Gemini endpoints via vertexai.generative_models. Activated by MANGOMAS_LLM__PROVIDER=vertex and the `mangomas[vertex]` optional extra.")
+  System_Ext(vertex, "Vertex AI (optional)", "Google Cloud Gemini endpoints via google.genai.Client (vertexai=True). Activated by MANGOMAS_LLM__PROVIDER=vertex and the `mangomas[vertex]` optional extra.")
 
   System_Ext(sqlite, "SQLite", "Local file-based relational database used for conversation turn persistence (default).")
 
@@ -30,6 +32,8 @@ C4Context
   System_Ext(cognitive_signals, "Cognitive signal log (opt-in)", "./data/cognitive-signals — JSONL envelopes written when MANGOMAS_SIGNAL__ENABLED=true. Covered by the data/ gitignore entry.")
 
   Rel(developer, mangomas, "Invokes agents / queries health / runs eval", "HTTP REST or CLI")
+  Rel(developer, studio, "Picks a provider profile, runs and inspects agents")
+  Rel(studio, mangomas, "GET /llm/profiles, invoke, SSE stream, GET /history, /workflows, eval report (CORS allow-listed)", "HTTP REST + SSE")
   Rel(mangomas, lmstudio, "Sends chat completion requests", "HTTP (OpenAI-compat /v1/chat/completions)")
   Rel(mangomas, vertex, "Sends generate_content requests (when provider=vertex)", "Vertex SDK / HTTPS")
   Rel(mangomas, sqlite, "Reads and writes conversation turns (default)", "SQLite driver")
@@ -49,7 +53,7 @@ C4Context
 - All external service coordinates are env-driven (`MANGOMAS_*` prefix); no
   endpoint, project id, or model id is hardcoded in source.
 - Every GCP boundary this diagram once listed as "future" has landed, each
-  through an existing registry seam rather than a rewrite: Vertex AI (ADR-001,
+  through an existing registry seam rather than a rewrite: Vertex AI (ADR-0001,
   v0.3.0), PostgreSQL via asyncpg and GCP Secret Manager (v0.3.1, both E2E
   verified), the Cloud Trace span exporter (ADR-0009 / spec-0001) and Cloud Run
   (spec-0004), now deployed per environment from the `dev` → `qa` → `main`
@@ -60,9 +64,9 @@ C4Context
   an inbound header into a `ContextVar` that the storage adapters filter rows
   on, so the tenant boundary is enforced inside the existing SQLite/Postgres
   systems rather than by a new one. Default-OFF.
-- Vertex AI adapter code is functional but project-level model access is
-  currently blocked on the GCP side; LM Studio + GCP Secret Manager
-  integration is E2E verified.
+- Vertex AI live chat via isolated `google.genai.Client(vertexai=True, ...)`
+  (`MANGOMAS_LLM__LOCATION=global` for `gemini-3` publisher models on
+  `mangomas-dev`), LM Studio, and GCP Secret Manager integration are verified.
 - The **evaluation harness** runs entirely in-process; it consumes the same
   `Orchestrator` / `LLMClient` stack as `/agents/{name}/invoke`. It does
   not introduce a new external dependency. See
@@ -71,3 +75,10 @@ C4Context
   not this repo's Claude Code harness (`MANGOMAS_HARNESS__*`). Emission is
   opt-in via `MANGOMAS_SIGNAL__*` (default-OFF). A `CognitiveSignal` is
   advisory JSON; it never grants tools, models, or timeouts.
+- The **runtime tool-execution and repair-loop policy** (`mangomas.harness.tool_policy`
+  / `repair_sandbox`, ADR-0039) is a code-level governance layer inside the
+  FastAPI application, not an external system: it enforces `ToolEffects`
+  fail-closed before `ToolAgent` executes any registered tool, and it
+  enforces loopback-only LLM URLs, staging-path containment, and oracle-gated
+  promotion before an automated LLM coding workflow may write to the repo
+  tree.

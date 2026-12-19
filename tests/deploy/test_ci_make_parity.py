@@ -32,14 +32,11 @@ _PYPROJECT = _REPO_ROOT / "pyproject.toml"
 
 # The branching model (ADR-0036), derived from the environment registry rather
 # than restated: every branch an environment deploys from, then every branch a
-# release tag must be reachable from (production's `main`). `feat/initial-release`
-# is `dev`'s pre-rename name and leaves the list once the rename has landed.
-_LEGACY_TRUNK = "feat/initial-release"
+# release tag must be reachable from (production's `main`).
 _DEPLOY_REGISTRY = load_script_module("deploy_environment.py").load_registry(
     _REPO_ROOT / _makefile.variable("DEPLOY_REGISTRY")
 )
 _PR_TRIGGER_BRANCHES = (
-    _LEGACY_TRUNK,
     *_DEPLOY_REGISTRY.branch_triggers(),
     *(
         env.trigger.ancestor_branch
@@ -61,9 +58,14 @@ _OPT_IN_TARGETS = (
     "vertex",
     "postgres",
     "rag",
+    "embeddings-local",
+    "gpu",
     "gcp-secrets",
     "gcp-trace",
     "langfuse",
+    "oracle-isolation-docker",
+    "oracle-isolation-wsl",
+    "numpy-regression",
 )
 
 
@@ -119,7 +121,16 @@ def test_test_job_delegates_to_make() -> None:
     # `gated-suites` runs tests/integration + tests/rag: env-gated so a plain
     # `pytest` stays fast, but needing no service, extra or network. They were
     # absent from CI purely because nothing set the gate.
-    assert commands == ["make test-xml", "make coverage", "make gated-suites"]
+    # `studio-probe-mock` drives the Studio contract through an in-process
+    # stub (spec-0041), so it too needs no service.
+    assert commands == [
+        "make test-xml",
+        "make coverage",
+        "make gated-suites",
+        "make studio-probe-mock",
+        "make eval-selfcheck",
+        "make eval-lanes",
+    ]
 
 
 def test_bridge_coverage_job_delegates_to_make() -> None:
@@ -159,8 +170,7 @@ def test_pull_request_trigger_targets_the_environment_branches() -> None:
     (release candidate) → `main` (production), and every one of them takes
     PRs: feature work into `dev`, promotions into `qa` and `main`, hotfixes
     into `main`. A PR opened against any of them must get
-    `pull_request`-triggered CI, or it merges ungated. `feat/initial-release`
-    is the pre-rename name of `dev`, listed only for the rename window.
+    `pull_request`-triggered CI, or it merges ungated.
 
     Pinned as an exact list so a stray `develop` (which never existed here)
     or a dropped environment branch fails visibly, as spec-0021 intended.
@@ -173,6 +183,21 @@ def test_pull_request_trigger_targets_the_environment_branches() -> None:
     """
     triggers = _workflows.triggers(_CI_WORKFLOW.name)
     assert triggers["pull_request"]["branches"] == list(_PR_TRIGGER_BRANCHES)
+
+
+def test_push_trigger_targets_the_same_environment_branches() -> None:
+    """CI's push trigger names the trunks only, so a PR branch runs CI once.
+
+    With `push: branches: ["**"]` every commit to a PR branch ran the whole
+    pipeline twice — once for the push event, once for the `pull_request`
+    event the same commit raises — and both runs reported on the PR. The
+    push trigger is therefore narrowed to the branches that *receive* merges:
+    the same registry-derived list the PR trigger uses, so a trunk merge is
+    still gated by a push run (it has no PR of its own) and the two triggers
+    cannot drift apart.
+    """
+    triggers = _workflows.triggers(_CI_WORKFLOW.name)
+    assert triggers["push"]["branches"] == list(_PR_TRIGGER_BRANCHES)
 
 
 def test_scripts_coverage_job_delegates_to_make() -> None:
@@ -478,6 +503,7 @@ def test_ci_jobs_that_need_the_package_call_make_install() -> None:
         "bridge-coverage",
         "contracts-coverage",
         "scripts-coverage",
+        "guard-probe",
         "pip-audit",
     )
     for name in needing:
@@ -591,3 +617,23 @@ def test_nightly_is_scheduled_and_manually_dispatchable() -> None:
     triggers = _workflows.triggers("nightly.yml")
     assert triggers["schedule"], "nightly.yml must carry a cron schedule"
     assert "workflow_dispatch" in triggers
+
+
+def test_makefile_every_target_is_declared_phony() -> None:
+    """Every command target in the Makefile appears in `.PHONY:` and vice versa."""
+    defined = _makefile.defined_targets()
+    phony = _makefile.phony_targets()
+    assert defined - phony == set(), f"Missing from .PHONY: {sorted(defined - phony)}"
+    assert phony - defined == set(), f"Stale .PHONY entries: {sorted(phony - defined)}"
+
+
+def test_makefile_live_secrets_target_enables_integration_gate() -> None:
+    """The live secrets Make target must set RUN_INTEGRATION=1 alongside its target gate."""
+    body = _make_target_body("gcp-secrets")
+    assert "RUN_INTEGRATION=1" in body
+    assert "RUN_GCP_SECRETS=1" in body
+
+
+def test_numpy_regression_job_delegates_to_make() -> None:
+    """The real-NumPy CI job delegates its test invocation to `make numpy-regression`."""
+    assert _step_run_commands(_ci_jobs()["numpy-regression"]) == ["make numpy-regression"]

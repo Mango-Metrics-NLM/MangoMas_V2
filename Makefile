@@ -6,6 +6,10 @@
 # on the command line, e.g. `make test PYTEST_FLAGS=-x`.
 
 PYTHON      ?= python
+# Second CUDA-capable interpreter built by `make venv-gpu` (ENV-1 in
+# docs/testing/rca-20261029.md and docs/testing/rca-20261106.md). Pass
+# `PYTHON=$(PYTHON_GPU)` to `make gpu` or `make embeddings-local`.
+PYTHON_GPU  ?= .venv-gpu/Scripts/python.exe
 # Lint/type-check surface — matches ci.yml's `lint` job exactly.
 CODE_PATHS  ?= src tests scripts eval_harness_bridge/src mango-integration-contracts/src
 BRIDGE_SRC  ?= eval_harness_bridge/src
@@ -16,17 +20,18 @@ CONTRACTS_TESTS ?= tests/mango_contracts
 CONTRACTS_FLOOR ?= 100
 PYTEST_FLAGS ?= -q
 # Base ref for the protected-path governance gate (ADR-0021). Local default:
-# the integration trunk (`feat/initial-release` until ADR-0036 renames it to
-# `dev`). CI never uses this default — it passes the PR's own base branch.
-# Override for a one-off check against another base, e.g. a promotion PR:
-# `make protected-paths BASE_REF=origin/qa`.
-BASE_REF    ?= origin/feat/initial-release
+# the integration trunk (`dev` per ADR-0036). CI never uses this default — it
+# passes the PR's own base branch. Override for a one-off check against another
+# base, e.g. a promotion PR: `make protected-paths BASE_REF=origin/qa`.
+BASE_REF    ?= origin/dev
 SCRIPTS_SRC  ?= scripts
 SCRIPTS_TESTS ?= tests/test_lint_agent_frontmatter.py tests/test_harness_session_start.py \
                  tests/test_run_workflow_e2e.py tests/deploy/test_ci_make_parity.py \
                  tests/test_check_protected_paths.py tests/test_harness_config_audit.py \
                  tests/test_scripts_shared_helpers.py tests/test_check_coverage.py \
-                 tests/test_deploy_environment.py tests/harness
+                 tests/test_deploy_environment.py tests/harness \
+                 tests/test_studio_consumer_probe.py tests/test_destructive_bash.py \
+                 tests/test_bootstrap_gpu_env.py tests/test_preflight_verification.py
 # Measured baseline (2026-08-22, spec-0023 R5): 94% total. check_coverage.py
 # was the gate's own blind spot — 24%, imported only for its FLOORS/
 # GLOBAL_FLOOR constants, with `_check`/`main` exercised by nothing. A defect
@@ -104,20 +109,27 @@ DEPLOY_RENDER_ENV_VARS ?= PROJECT_ID LLM_MODEL
 # tests/deploy/test_manifest_provider_contract.py. cloud_monitoring is absent
 # on purpose: metrics stay off in the manifest and that exporter is alpha-only.
 DOCKER_IMAGE ?= mangomas:ci
-IMAGE_SMOKE_IMPORTS ?= vertexai, asyncpg, google.cloud.secretmanager, opentelemetry.exporter.cloud_trace, mango_contracts
+# Repair-loop oracle sandbox image (spec-0044 / ADR-0040): built from the same
+# Dockerfile with `MANGOMAS_EXTRAS=dev` so `pytest` is installed inside the
+# non-root container. Tied to `DEFAULT_REPAIR_ORACLE_IMAGE` by
+# `tests/deploy/test_oracle_image_contract.py`.
+ORACLE_IMAGE ?= mangomas:oracle
+IMAGE_SMOKE_IMPORTS ?= google.genai, asyncpg, google.cloud.secretmanager, opentelemetry.exporter.cloud_trace, mango_contracts
 # SHA256 of trivy_$(TRIVY_VERSION)_Linux-64bit.tar.gz, pinned from the
 # release's own checksums.txt. Update both together when bumping the version.
 TRIVY_VERSION ?= 0.74.0
 TRIVY_SHA256 ?= 2ae6fe3ee734b7fdf11335663e18c75ea12dccc76062f09f164a3b0f8be4371a
 
 .DEFAULT_GOAL := help
-.PHONY: help install validate-config lint format format-check typecheck lint-imports frontmatter \
-        protected-paths test test-xml \
+.PHONY: help install venv-gpu validate-config lint format format-check typecheck lint-imports frontmatter \
+        protected-paths test test-xml guard-probe studio-probe-mock studio-probe \
         coverage bridge-coverage contracts-coverage scripts-coverage gate precommit serve clean gitleaks-selftest \
         integration lmstudio vertex postgres rag gcp-secrets gcp-trace langfuse \
-        gated-suites embeddings-local secret-scan pip-audit sbom-scan \
-        install-deploy-tools deploy-plan deploy-render deploy-validate deploy-apply \
-        lock lock-upgrade docker-build docker-smoke \
+        gated-suites embeddings-local gpu oracle-isolation-docker oracle-isolation-wsl secret-scan pip-audit sbom-scan \
+        numpy-regression \
+        install-deploy-tools deploy-plan deploy-render deploy-validate deploy-apply gcp-preflight \
+        lock lock-upgrade docker-build docker-smoke oracle-image \
+        eval-selfcheck eval-selfcheck-baseline eval-lanes eval-lanes-baseline \
         nightly-scan-refs
 
 help: ## Show this help
@@ -127,6 +139,9 @@ help: ## Show this help
 install: ## Install mangomas[dev] and sibling mango-integration-contracts
 	$(PYTHON) -m pip install -e ".[dev]"
 	$(PYTHON) -m pip install -e ./mango-integration-contracts
+
+venv-gpu: ## Export Windows ROOT/CA bundle and build the CUDA .venv-gpu environment (ENV-1)
+	$(PYTHON) scripts/bootstrap_gpu_env.py
 
 install-deploy-tools: ## Install only what deploy-plan/deploy-render need (PyYAML, lockfile-pinned)
 	$(PYTHON) -m pip install -c $(RUNTIME_LOCKFILE) pyyaml
@@ -145,6 +160,13 @@ deploy-render: ## Render ENVIRONMENT's manifest for IMAGE into RENDERED_MANIFEST
 
 deploy-validate: ## Offline registry check: render every environment (no credentials)
 	$(PYTHON) $(DEPLOY_SCRIPT) --registry $(DEPLOY_REGISTRY) --log-level $(DEPLOY_LOG_LEVEL) validate
+
+# Operator-only (needs network + ADC), so it is not in `gate` or CI. Every probe
+# is a read: ADC refresh, billing-account state, Service Usage, a TCP connect.
+# Extra flags pass through, e.g. GCP_PREFLIGHT_FLAGS="--json --require-api sqladmin.googleapis.com".
+GCP_PREFLIGHT_FLAGS ?=
+gcp-preflight: ## Read-only GCP demo pre-flight: ADC, project, billing, APIs, Postgres (spec-0049)
+	@$(PYTHON) scripts/verify_gcp_prerequisites.py $(GCP_PREFLIGHT_FLAGS)
 
 nightly-scan-refs: ## Branches the nightly security scans check out (reads NIGHTLY_SCAN_ENVIRONMENT_BRANCHES)
 	$(PYTHON) $(DEPLOY_SCRIPT) --registry $(DEPLOY_REGISTRY) --log-level $(DEPLOY_LOG_LEVEL) scan-refs
@@ -227,7 +249,53 @@ scripts-coverage: ## scripts/ isolated coverage gate (measured floor — see SCR
 	  $(SCRIPTS_TESTS) -o addopts="" $(PYTEST_FLAGS)
 	COVERAGE_FILE=.coverage.scripts $(PYTHON) -m coverage report --show-missing --fail-under=$(SCRIPTS_FLOOR)
 
-gate: validate-config lint format-check typecheck lint-imports frontmatter protected-paths test coverage bridge-coverage contracts-coverage scripts-coverage ## Run the full pre-PR gate
+# Deliberately not a dependency of `gate` (spec-0033 R6): the probe mutates the
+# working tree, and `gate` must stay safe to run on a dirty checkout.
+guard-probe: ## Prove each manifest mutation turns its guard red, then restore
+	$(PYTHON) scripts/guard_probe.py
+
+# The Studio consumer contract (spec-0041). Mock mode is hermetic — an
+# in-process stub, no port — so CI's test job runs it; live mode needs LM
+# Studio plus LMSTUDIO_MODEL / LMSTUDIO_OVERRIDE_MODEL and stays opt-in.
+# ── Eval harness self-check (spec-0045 B1) ───────────────────────────────────
+# The `echo` target needs no LLM, so this proves the harness's own machinery —
+# exit code 3 on a failed threshold, the baseline regression diff and the
+# `--no-allow-new-failures` path — on every runner. It is a self-test, not a
+# quality gate: see evals/README.md. MUT-EVAL-01 corrupts a row and requires
+# this target to go red; tests/deploy/test_eval_selfcheck_contract.py pins the
+# flags below so a quieter invocation cannot creep in.
+EVAL_SELFCHECK_DATASET  ?= evals/datasets/selfcheck_echo_v1.jsonl
+EVAL_SELFCHECK_BASELINE ?= evals/baselines/selfcheck_echo_v1.json
+EVAL_SELFCHECK_ARGS = -d $(EVAL_SELFCHECK_DATASET) -s exact_match -t echo --min-pass-rate 1.0 --fail-on-error
+
+eval-selfcheck: ## Prove the eval harness exit codes + baseline diff still fire (echo target, no LLM)
+	$(PYTHON) -m mangomas.cli.main eval $(EVAL_SELFCHECK_ARGS) \
+	  --baseline $(EVAL_SELFCHECK_BASELINE) --no-allow-new-failures
+
+eval-selfcheck-baseline: ## Regenerate the self-check baseline report (review the diff before committing)
+	$(PYTHON) -m mangomas.cli.main eval $(EVAL_SELFCHECK_ARGS) -o $(EVAL_SELFCHECK_BASELINE)
+
+# ── Deterministic agent lanes (spec-0045 B7) ──────────────────────────────────
+# Replays evals/datasets/{planner,reviewer,safety_toolagent}_v1 through the real
+# agents with the scripted FakeLLM transcript each row carries, scores them,
+# and diffs against evals/baselines/*. No LLM, every runner. Proves agent
+# post-processing, policy refusals, the scorer contract and that each agent
+# still sends its schema / tool roster — not model quality (evals/README.md).
+EVAL_LANES_TESTS ?= tests/evals/test_dataset_lanes.py
+
+eval-lanes: ## Replay the committed agent datasets through scripted agents and diff against baselines
+	$(PYTHON) -m pytest $(EVAL_LANES_TESTS) -q --no-cov -p no:cacheprovider -o addopts="" $(PYTEST_FLAGS)
+
+eval-lanes-baseline: ## Rewrite evals/baselines/* from the current lanes (review the diff before committing)
+	EVAL_LANES_WRITE_BASELINES=1 $(PYTHON) -m pytest $(EVAL_LANES_TESTS) -q --no-cov -p no:cacheprovider -o addopts="" $(PYTEST_FLAGS)
+
+studio-probe-mock: ## Studio consumer contract against an in-process LLM stub (no network)
+	$(PYTHON) scripts/studio_consumer_probe.py --mode mock
+
+studio-probe: ## Studio consumer contract against LM Studio (needs LMSTUDIO_OVERRIDE_MODEL)
+	$(PYTHON) scripts/studio_consumer_probe.py --mode live
+
+gate: validate-config lint format-check typecheck lint-imports frontmatter protected-paths test coverage eval-selfcheck eval-lanes bridge-coverage contracts-coverage scripts-coverage ## Run the full pre-PR gate
 
 precommit: ## Run every pre-commit hook over the whole tree
 	pre-commit run --all-files
@@ -254,21 +322,35 @@ gated-suites: integration rag ## Gated suites needing no service, extra or netwo
 embeddings-local: ## Local sentence-transformers suite (needs the embeddings-local extra)
 	RUN_EMBEDDINGS_LOCAL=1 RUN_RAG=1 $(PYTHON) -m pytest tests/rag --no-cov $(PYTEST_FLAGS)
 
+numpy-regression: ## Real-NumPy scalar, gate, and SQLite regression suite (RUN_NUMPY=1; fails loudly if numpy is absent)
+	RUN_NUMPY=1 $(PYTHON) -m pytest -m numpy tests/test_utils_json_path.py tests/regression/test_aqa_20261120_defects.py --no-cov $(PYTEST_FLAGS)
+
+# Separate from embeddings-local on purpose: RUN_GPU=1 asserts a CUDA device is
+# visible and FAILS without one, so it must never ride the nightly CPU job.
+gpu: ## CUDA placement + CPU ranking parity on every visible GPU (run with PYTHON=$(PYTHON_GPU))
+	RUN_GPU=1 RUN_EMBEDDINGS_LOCAL=1 RUN_RAG=1 $(PYTHON) -m pytest -m gpu tests/rag --no-cov $(PYTEST_FLAGS)
+
 # The next three suites are gated by marker (not directory — the tests live
 # alongside their unit-test siblings), so each target selects with `-m`
 # rather than pointing at a subdirectory.
 
 gcp-secrets: ## Live GCP Secret Manager suite (needs ADC + project)
-	RUN_GCP_SECRETS=1 $(PYTHON) -m pytest tests/integration -m gcp_secrets --no-cov $(PYTEST_FLAGS)
+	RUN_INTEGRATION=1 RUN_GCP_SECRETS=1 $(PYTHON) -m pytest tests/integration -m gcp_secrets --no-cov $(PYTEST_FLAGS)
 
 gcp-trace: ## Cloud Trace exporter suite (needs the gcp extra installed)
-	RUN_GCP_TRACE=1 $(PYTHON) -m pytest tests/test_telemetry.py -m gcp_trace --no-cov $(PYTEST_FLAGS)
+	RUN_GCP_TRACE=1 $(PYTHON) -m pytest tests/test_telemetry.py tests/test_telemetry_gcp_contract.py -m gcp_trace --no-cov $(PYTEST_FLAGS)
 
 langfuse: ## Langfuse sink/source suite (needs the langfuse extra installed)
 	RUN_LANGFUSE=1 $(PYTHON) -m pytest tests/eval -m langfuse --no-cov $(PYTEST_FLAGS)
 
 gitleaks-selftest: ## Prove `secret-scan` can still fail (needs the binary `secret-scan` downloads)
 	RUN_GITLEAKS=1 $(PYTHON) -m pytest tests/deploy/test_gitleaks_config.py --no-cov $(PYTEST_FLAGS)
+
+oracle-isolation-docker: ## Live Docker oracle-isolation containment suite (needs Docker + mangomas:oracle)
+	RUN_DOCKER_ISOLATION=1 $(PYTHON) -m pytest tests/harness/test_isolation.py -m docker_isolation --no-cov $(PYTEST_FLAGS)
+
+oracle-isolation-wsl: ## Live WSL2 + bubblewrap oracle-isolation containment suite (needs WSL2 + bwrap)
+	RUN_WSL_ISOLATION=1 $(PYTHON) -m pytest tests/harness/test_isolation.py -m wsl_isolation --no-cov $(PYTEST_FLAGS)
 
 # ── Opt-in tooling (off by default; needs the network) ───────────────────────
 #
@@ -321,6 +403,9 @@ docker-build: ## Build the production image as DOCKER_IMAGE (the Dockerfile's de
 
 docker-smoke: docker-build ## Build the image, then import every selected provider's SDK + create_app inside it
 	docker run --rm "$(DOCKER_IMAGE)" python -c "import $(IMAGE_SMOKE_IMPORTS); from mangomas.api.app import create_app; print('image smoke OK')"
+
+oracle-image: ## Build the repair-loop oracle image as ORACLE_IMAGE (Dockerfile with MANGOMAS_EXTRAS=dev)
+	docker build --build-arg MANGOMAS_EXTRAS=dev -t "$(ORACLE_IMAGE)" .
 
 # ── Lockfile ─────────────────────────────────────────────────────────────────
 # Both targets write $(RUNTIME_LOCKFILE) as $(LOCKFILE_HEADER) + pip-compile's
@@ -392,6 +477,6 @@ serve: ## Run the API with reload (factory pattern required)
 
 clean: ## Remove caches and coverage artefacts
 	rm -rf .pytest_cache .mypy_cache .ruff_cache .import_linter_cache .hypothesis htmlcov \
-	       .coverage .coverage.* coverage.xml gitleaks gitleaks.tar.gz \
-	       trivy trivy.tar.gz sbom.cdx.json
+	       .coverage .coverage.* coverage.xml gitleaks gitleaks.exe gitleaks.tar.gz gitleaks.zip \
+	       trivy trivy.exe trivy.tar.gz trivy.zip sbom.cdx.json rendered-service.yaml
 	find . -type d -name __pycache__ -prune -exec rm -rf {} +

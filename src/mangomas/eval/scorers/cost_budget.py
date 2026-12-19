@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import logging
 import math
+import numbers
 from typing import Any
 
 from mangomas.config import (
@@ -23,13 +24,17 @@ from mangomas.config import (
     EVAL_COST_INPUT_TOKENS_METADATA_KEY,
     EVAL_COST_OUTPUT_TOKENS_METADATA_KEY,
     EVAL_COST_USD_METADATA_KEY,
+    EVAL_USAGE_LLM_CALLS_KEY,
+    EVAL_USAGE_METADATA_KEY,
 )
 from mangomas.eval._options import require_non_negative_float
 from mangomas.eval.protocol import Scorer, ScorerContext, ScoreResult
 from mangomas.eval.registry import scorer_registry
+from mangomas.utils.json_path import is_bool_scalar
 
 logger = logging.getLogger(__name__)
 
+_COST_SOURCE_MEASURED: str = "measured_tokens"
 _COST_SOURCE_EXPLICIT: str = "explicit"
 _COST_SOURCE_TOKENS: str = "tokens"
 _COST_SOURCE_OUTPUT_CHARS: str = "output_chars"
@@ -38,12 +43,44 @@ _TOKENS_PER_THOUSAND: float = 1000.0
 
 def _metadata_non_negative_float(metadata: dict[str, Any], key: str) -> float | None:
     raw = metadata.get(key)
-    if isinstance(raw, bool) or not isinstance(raw, int | float):
+    if not isinstance(raw, numbers.Real) or is_bool_scalar(raw):
         return None
+    # Unrepresentable magnitudes (e.g. 10**400) must raise OverflowError rather
+    # than degrading to None and silently falling back to a cheaper tier.
     number = float(raw)
     if not math.isfinite(number) or number < 0.0:
         return None
     return number
+
+
+def _checked_finite_cost(cost: float) -> float:
+    if not math.isfinite(cost):
+        raise OverflowError("Computed cost_usd overflows finite float range")
+    return cost
+
+
+def measured_usage(response_metadata: dict[str, Any] | None) -> dict[str, Any] | None:
+    """The adapter-reported usage block, or ``None`` when no LLM call was counted.
+
+    Only ``response_metadata[EVAL_USAGE_METADATA_KEY]`` with a positive
+    ``llm_calls`` **and** a positive token count counts as measured. A call
+    the provider answered without a usage block leaves both counts at zero;
+    treating that as "measured: $0" would let silence read as free, so it
+    falls through to the declared tiers instead. A target that *declares*
+    ``cost_usd`` or token keys in its own response metadata is not an adapter
+    report and is ignored here — the dataset's declaration keeps its tier.
+    """
+    if not response_metadata:
+        return None
+    usage = response_metadata.get(EVAL_USAGE_METADATA_KEY)
+    if not isinstance(usage, dict):
+        return None
+    calls = _metadata_non_negative_float(usage, EVAL_USAGE_LLM_CALLS_KEY)
+    in_tok = _metadata_non_negative_float(usage, EVAL_COST_INPUT_TOKENS_METADATA_KEY) or 0.0
+    out_tok = _metadata_non_negative_float(usage, EVAL_COST_OUTPUT_TOKENS_METADATA_KEY) or 0.0
+    if not calls or not (in_tok or out_tok):
+        return None
+    return usage
 
 
 def estimate_cost_usd(
@@ -53,11 +90,23 @@ def estimate_cost_usd(
     usd_per_1k_input_tokens: float,
     usd_per_1k_output_tokens: float,
     usd_per_1k_output_chars: float,
+    response_metadata: dict[str, Any] | None = None,
 ) -> tuple[float, str]:
     """Return ``(cost_usd, source)`` for *prediction* given *metadata*.
 
-    Precedence: explicit ``cost_usd`` > token counts > output-character rate.
+    Precedence: measured adapter usage (spec-0045) > explicit ``cost_usd`` >
+    declared token counts > output-character rate. The first tier is the only
+    one that describes the *run*; the rest describe the dataset.
     """
+    usage = measured_usage(response_metadata)
+    if usage is not None:
+        in_tok = _metadata_non_negative_float(usage, EVAL_COST_INPUT_TOKENS_METADATA_KEY) or 0.0
+        out_tok = _metadata_non_negative_float(usage, EVAL_COST_OUTPUT_TOKENS_METADATA_KEY) or 0.0
+        cost = _checked_finite_cost(
+            in_tok / _TOKENS_PER_THOUSAND * usd_per_1k_input_tokens
+            + out_tok / _TOKENS_PER_THOUSAND * usd_per_1k_output_tokens
+        )
+        return cost, _COST_SOURCE_MEASURED
     explicit = _metadata_non_negative_float(metadata, EVAL_COST_USD_METADATA_KEY)
     if explicit is not None:
         return explicit, _COST_SOURCE_EXPLICIT
@@ -66,12 +115,12 @@ def estimate_cost_usd(
     if input_tokens is not None or output_tokens is not None:
         in_tok = input_tokens or 0.0
         out_tok = output_tokens or 0.0
-        cost = (
+        cost = _checked_finite_cost(
             in_tok / _TOKENS_PER_THOUSAND * usd_per_1k_input_tokens
             + out_tok / _TOKENS_PER_THOUSAND * usd_per_1k_output_tokens
         )
         return cost, _COST_SOURCE_TOKENS
-    cost = len(prediction) / _TOKENS_PER_THOUSAND * usd_per_1k_output_chars
+    cost = _checked_finite_cost(len(prediction) / _TOKENS_PER_THOUSAND * usd_per_1k_output_chars)
     return cost, _COST_SOURCE_OUTPUT_CHARS
 
 
@@ -117,12 +166,14 @@ class CostBudgetScorer:
         context: ScorerContext | None = None,
     ) -> ScoreResult:
         metadata = dict(context.row_metadata) if context is not None else {}
+        response_metadata = dict(context.response_metadata) if context is not None else {}
         cost_usd, source = estimate_cost_usd(
             prediction,
             metadata=metadata,
             usd_per_1k_input_tokens=self._usd_per_1k_input_tokens,
             usd_per_1k_output_tokens=self._usd_per_1k_output_tokens,
             usd_per_1k_output_chars=self._usd_per_1k_output_chars,
+            response_metadata=response_metadata,
         )
         within_budget = self._max_cost_usd is None or cost_usd <= self._max_cost_usd
         logger.debug(

@@ -16,6 +16,7 @@ import typer
 
 from mangomas.eval.sink import Sink
 from mangomas.eval.sink_registry import sink_registry
+from mangomas.eval.stats import wilson_interval
 
 if TYPE_CHECKING:  # pragma: no cover
     from mangomas.eval.gate import GateResult
@@ -47,12 +48,46 @@ class ConsoleSink:
                 else ""
             )
         )
+        if report.dataset_size:
+            low, high = wilson_interval(report.passed, report.dataset_size)
+            self._write(
+                f"pass_rate={report.passed / report.dataset_size:.3f} "
+                f"(95% Wilson {low:.3f}-{high:.3f}, informational; n={report.dataset_size})"
+            )
+        if report.trials > 1 and report.pass_pow_k is not None:
+            per_trial = (
+                f" trial_pass_rate={report.trial_pass_rate:.3f}"
+                if report.trial_pass_rate is not None
+                else ""
+            )
+            self._write(f"trials={report.trials} pass_pow_k={report.pass_pow_k:.3f}{per_trial}")
+        for name, stats in report.slices.items():
+            self._write(
+                f"  slice={name} size={stats.size} passed={stats.passed} "
+                f"failed={stats.failed} errored={stats.errored} mean_score={stats.mean_score:.3f}"
+            )
         for row in report.rows:
             flag = "PASS" if row.passed else "FAIL"
             self._write(f"  [{flag}] {row.row_id} score={row.score:.3f}")
+        if report.run is not None:
+            sha = report.run.git_sha or "unknown"
+            self._write(
+                f"run={report.run.run_id} dataset={report.run.dataset_sha256[:19]} git={sha[:12]}"
+            )
+        if report.judge is not None:
+            self._write(f"judge={report.judge.summary()}")
         if gate_result is not None:
             verdict = "PASS" if gate_result.passed else "FAIL"
-            suffix = "" if gate_result.passed else f" ({'; '.join(gate_result.reasons)})"
+            joined = "; ".join(gate_result.reasons)
+            # A passing verdict can still carry informational notes (empty
+            # dataset, cost unavailable, uncalibrated judge); printing them is
+            # what keeps a "PASS" from hiding that a threshold was not applied.
+            if not gate_result.reasons:
+                suffix = ""
+            elif gate_result.passed:
+                suffix = f" (note: {joined})"
+            else:
+                suffix = f" ({joined})"
             self._write(f"gate={verdict}{suffix}")
 
 

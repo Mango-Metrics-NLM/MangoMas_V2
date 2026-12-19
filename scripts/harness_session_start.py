@@ -31,6 +31,8 @@ import sys
 from pathlib import Path
 from typing import Final
 
+import _logging
+
 try:
     import httpx
 except ImportError:  # bare web-session interpreter — degrade, never die
@@ -66,7 +68,11 @@ def _check_venv(root: Path) -> bool:
     return exists
 
 
-async def _probe_lmstudio(base_url: str) -> bool:
+async def _probe_lmstudio(
+    base_url: str,
+    *,
+    timeout_seconds: float = LMSTUDIO_PROBE_TIMEOUT_SECONDS,
+) -> bool:
     """Return ``True`` when LM Studio responds to a quick GET ``/models``."""
     url = base_url.rstrip("/") + PROBE_PATH
     if httpx is None:
@@ -76,7 +82,7 @@ async def _probe_lmstudio(base_url: str) -> bool:
         )
         return False
     try:
-        async with httpx.AsyncClient(timeout=LMSTUDIO_PROBE_TIMEOUT_SECONDS) as client:
+        async with httpx.AsyncClient(timeout=timeout_seconds) as client:
             response = await client.get(url)
             response.raise_for_status()
     except (httpx.HTTPError, httpx.InvalidURL) as exc:
@@ -91,29 +97,22 @@ async def _probe_lmstudio(base_url: str) -> bool:
 
 
 def _configure_logging() -> None:
-    if not _MANGOMAS_AVAILABLE:
-        raise ImportError("mangomas is not installed — telemetry unavailable")
-    cfg = get_settings()
-    configure_telemetry(
-        service_name=cfg.harness.metrics_namespace,
-        log_level=cfg.harness.hook_log_level,
-        log_format=cfg.log.format,
-        exporter=cfg.telemetry.exporter,
+    _logging.configure_harness_telemetry_logging(
+        logger,
+        available=_MANGOMAS_AVAILABLE,
+        fallback_message="Harness logging not configured; falling back to basicConfig",
+        include_exc_info=False,
+        extra_on_error=True,
+        get_settings_fn=get_settings if _MANGOMAS_AVAILABLE else None,
+        configure_telemetry_fn=configure_telemetry if _MANGOMAS_AVAILABLE else None,
     )
 
 
 def main() -> int:
     """Run the session-start checks; return ``EXIT_OK`` unconditionally."""
-    try:
-        _configure_logging()
-    except Exception as exc:  # never fail the session over telemetry setup
-        logging.basicConfig(level=logging.INFO)
-        logger.warning(
-            "Harness logging not configured; falling back to basicConfig",
-            extra={"error": str(exc)},
-        )
+    _configure_logging()
 
-    repo_root = Path.cwd()
+    repo_root = Path(__file__).resolve().parents[1]
     _check_venv(repo_root)
 
     if not _MANGOMAS_AVAILABLE:
@@ -122,7 +121,13 @@ def main() -> int:
 
     try:
         cfg = get_settings()
-        asyncio.run(_probe_lmstudio(cfg.llm.base_url))
+        if cfg.llm.provider == "lmstudio":
+            asyncio.run(
+                _probe_lmstudio(
+                    cfg.llm.base_url,
+                    timeout_seconds=cfg.api.ready_timeout_seconds,
+                )
+            )
     except Exception as exc:  # never fail the session over an unreachable upstream
         logger.warning("Probe skipped", extra={"error": str(exc)})
 

@@ -24,7 +24,10 @@ attacker-influenced family, not just the one instance that was fixed.
 
 Discovery is guarded (file, run-body and uses counts) so a moved or renamed
 workflow directory degrades to a loud failure rather than a vacuously green
-pass — the same fail-open defect class ``test_env_example_contract.py``
+pass. The file count is exact — six: ci, deploy, eval-gate, nightly, plus the
+two security-scanning workflows (scorecard, codeql) — because a count that
+tolerated one fewer would let a deleted workflow go unnoticed by every rule
+that iterates them — the same fail-open defect class ``test_env_example_contract.py``
 documents. Parsing lives in ``tests/deploy/_workflows.py`` so this suite and
 ``test_ci_make_parity.py`` cannot drift apart in what they can see.
 """
@@ -34,11 +37,18 @@ from __future__ import annotations
 import re
 from typing import Any
 
+import pytest
 import yaml
 
 from tests.deploy import _workflows
+from tests.tooling.test_toolchain_pin_parity import (
+    DEPENDENCY_MIRRORING_HOOKS,
+    TOOL_PINS,
+    hook_additional_dependencies,
+    normalize_distribution,
+)
 
-_EXPECTED_WORKFLOW_COUNT = 4
+_EXPECTED_WORKFLOW_COUNT = 6
 # Vacuity floors: low enough that a legitimate change never trips them, high
 # enough that a glob matching nothing (or a workflow losing every step) fails
 # loudly. Deliberately not the exact counts — see the module docstring.
@@ -59,11 +69,19 @@ _FORBIDDEN_RUN_EXPRESSION_RE = re.compile(
 # The third-party actions this repo has reviewed and pinned. Asserted as a set
 # so *adding* one is the reviewed event, rather than a count that silently
 # tolerates a swap.
+#
+# `_action_name` keeps an action's sub-path (`owner/repo/sub`), so each CodeQL
+# entry point is listed on its own: the set then pins exactly which parts of
+# that repository CI runs, not merely that "some of codeql-action" does.
 _EXPECTED_THIRD_PARTY_ACTIONS = frozenset(
     {
         "codecov/codecov-action",
+        "github/codeql-action/analyze",
+        "github/codeql-action/init",
+        "github/codeql-action/upload-sarif",
         "google-github-actions/auth",
         "google-github-actions/setup-gcloud",
+        "ossf/scorecard-action",
     }
 )
 
@@ -214,6 +232,64 @@ def test_dependabot_watches_integration_contracts() -> None:
     assert "/mango-integration-contracts" in pip_dirs
 
 
+# The lock-stepped toolchain pins (ruff, mypy) have one half in `pip` and the
+# other in `pre-commit`. Groups cannot span ecosystems, so a grouped bump of
+# either always fails tests/tooling/test_toolchain_pin_parity.py — and takes
+# every other package in its monthly group down with it.
+_LOCKSTEPPED_EXCLUDES = {
+    ("pip", "/"): {"ruff", "mypy"},
+    ("pre-commit", "/"): {"*ruff-pre-commit*", "*mirrors-mypy*"},
+}
+
+
+def _precommit_ignore_names() -> set[str]:
+    doc = yaml.safe_load(_DEPENDABOT.read_text(encoding="utf-8"))
+    entries = [e for e in doc["updates"] if e["package-ecosystem"] == "pre-commit"]
+    assert len(entries) == 1, f"expected one pre-commit ecosystem entry: {entries!r}"
+    return {str(rule["dependency-name"]) for rule in entries[0].get("ignore") or []}
+
+
+@pytest.mark.parametrize("repo_url", DEPENDENCY_MIRRORING_HOOKS)
+def test_dependabot_never_bumps_hook_dependencies_that_mirror_pyproject(repo_url: str) -> None:
+    """A hook dependency that mirrors pyproject moves only when pyproject moves.
+
+    Dependabot's pre-commit ecosystem raised the mypy hook's
+    ``additional_dependencies`` floors on their own (PR #112), which can only
+    fail ``test_hook_dependencies_agree_with_runtime_ranges``. The ignore list
+    must cover every such dependency — both the hook-scoped wildcard and each
+    package name — and the expected names come from the hook itself, so adding a
+    dependency to the hook without ignoring it fails here.
+    """
+    ignored = _precommit_ignore_names()
+    hooked = hook_additional_dependencies(repo_url)
+    assert hooked, f"no additional_dependencies parsed for {repo_url}; scan broken?"
+    assert f"{repo_url}::*" in ignored, f"missing the hook-scoped ignore for {repo_url}"
+    missing = sorted(set(hooked) - {normalize_distribution(name) for name in ignored})
+    assert missing == [], f"dependabot would raise these hook floors alone: {missing}"
+
+
+def test_dependabot_still_updates_the_hook_revs_themselves() -> None:
+    """Ignoring a hook's dependencies must not freeze the hook's own rev."""
+    ignored = _precommit_ignore_names()
+    for pin in TOOL_PINS:
+        assert pin.precommit_repo not in ignored, f"{pin.precommit_repo} rev is frozen"
+        assert f"*{pin.distribution}*" not in ignored
+
+
+def test_dependabot_groups_exclude_the_lockstepped_toolchain() -> None:
+    doc = yaml.safe_load(_DEPENDABOT.read_text(encoding="utf-8"))
+    entries = {(e["package-ecosystem"], e["directory"]): e for e in doc["updates"]}
+    for key, expected in _LOCKSTEPPED_EXCLUDES.items():
+        groups = entries[key].get("groups") or {}
+        assert groups, f"{key}: no groups — this guard is moot, delete it with the groups"
+        for name, group in groups.items():
+            excluded = set(group.get("exclude-patterns") or [])
+            assert expected <= excluded, (
+                f"{key} group {name!r} must exclude {sorted(expected - excluded)}: a "
+                "grouped toolchain bump fails pin parity and blocks the whole group"
+            )
+
+
 # A job that reports a scheduled run's failure somewhere a human will see.
 # Recognised by its `if:` guard rather than its name, so renaming the job is
 # fine and deleting the guard is not.
@@ -324,3 +400,197 @@ def test_history_scanning_jobs_check_out_full_history() -> None:
         "history-scanning job(s) use a shallow checkout, so the gitleaks `git` "
         f"pass would scan one commit and pass vacuously: {shallow}"
     )
+
+
+# ── Runner hygiene: bounded jobs, superseded runs cancelled ──────────────────
+#
+# GitHub's default job timeout is 360 minutes. Two jobs set their own bound
+# (docker-smoke, guard-probe) and recorded why: a hung registry or a hung gate
+# must not hold a runner for six hours. The other eighteen inherited the
+# default, so the same hang anywhere else was six hours of queue for every PR
+# behind it. The bound is asserted as a *ceiling* too: `timeout-minutes: 360`
+# would satisfy a presence check while bounding nothing.
+#
+# Without a `concurrency` group, every push to a PR branch queued a fresh run
+# behind the previous one instead of replacing it, so a three-push review
+# round paid for three full pipelines and the reviewer read the stalest. The
+# deploy workflow is the one exception — a half-applied deploy must finish,
+# never be cancelled — and that exception is pinned here so a copy-paste of
+# the CI block into deploy.yml fails loudly.
+#
+# Cancelling is for PR churn, not for trunk history. A workflow that runs on
+# `push` (to the trunks) may cancel only its `pull_request` runs: an
+# unconditional `true` lets the second of two quick merges cancel the first
+# merge commit's run, leaving it with no completed result.
+_MAX_JOB_TIMEOUT_MINUTES = 60
+_DEPLOY_WORKFLOW = "deploy.yml"
+_CANCEL_PULL_REQUESTS_ONLY = "${{ github.event_name == 'pull_request' }}"
+_CANCELS_SUPERSEDED_RUNS: tuple[object, ...] = (True, _CANCEL_PULL_REQUESTS_ONLY)
+
+
+def _all_jobs() -> list[tuple[str, str, dict[str, Any]]]:
+    return [
+        (workflow, name, spec)
+        for workflow, doc in _workflows.workflow_docs().items()
+        for name, spec in (doc.get("jobs") or {}).items()
+    ]
+
+
+def test_every_job_declares_a_bounded_timeout() -> None:
+    """Each job carries `timeout-minutes` in (0, 60]: present, and a real bound."""
+    jobs = _all_jobs()
+    assert jobs, "no jobs discovered — has the workflows directory moved?"
+    unbounded = [
+        f"{workflow}:{name} (timeout-minutes={spec.get('timeout-minutes')!r})"
+        for workflow, name, spec in jobs
+        if not isinstance(spec.get("timeout-minutes"), int)
+        or not 0 < spec["timeout-minutes"] <= _MAX_JOB_TIMEOUT_MINUTES
+    ]
+    assert unbounded == [], (
+        "job(s) without a bounded `timeout-minutes` inherit GitHub's 360-minute "
+        f"default and hold a runner for six hours on a hang: {unbounded}"
+    )
+
+
+def test_every_workflow_declares_a_concurrency_group() -> None:
+    """A superseded run is cancelled rather than queued (except a deploy)."""
+    docs = _workflows.workflow_docs()
+    assert docs, "no workflows discovered"
+    for name, doc in docs.items():
+        concurrency = doc.get("concurrency")
+        assert isinstance(concurrency, dict), f"{name} declares no workflow-level concurrency"
+        group = concurrency.get("group")
+        assert isinstance(group, str) and "github.ref" in group, (
+            f"{name}: the concurrency group must be keyed on github.ref so runs for "
+            f"different branches never cancel each other (got {group!r})"
+        )
+        cancel = concurrency.get("cancel-in-progress")
+        assert isinstance(cancel, bool) or cancel == _CANCEL_PULL_REQUESTS_ONLY, (
+            f"{name}: cancel-in-progress must be stated explicitly — true, false, or "
+            f"{_CANCEL_PULL_REQUESTS_ONLY} (got {cancel!r})"
+        )
+
+
+def test_only_the_deploy_workflow_refuses_to_cancel_in_progress() -> None:
+    """CI runs are disposable; a deploy that has started must run to completion."""
+    docs = _workflows.workflow_docs()
+    assert _DEPLOY_WORKFLOW in docs
+    cancels = {name: doc["concurrency"]["cancel-in-progress"] for name, doc in docs.items()}
+    assert cancels[_DEPLOY_WORKFLOW] is False, "a deploy must never be cancelled mid-apply"
+    cancelling = {name for name, cancel in cancels.items() if cancel in _CANCELS_SUPERSEDED_RUNS}
+    assert cancelling == set(docs) - {_DEPLOY_WORKFLOW}, cancels
+
+
+def test_a_push_triggered_workflow_never_cancels_a_push_run() -> None:
+    """A trunk merge keeps a completed run; only PR runs are disposable."""
+    docs = _workflows.workflow_docs()
+    push_triggered = [name for name in docs if "push" in _workflows.triggers(name)]
+    assert push_triggered, "no push-triggered workflow — has ci.yml lost its trunk trigger?"
+    unconditional = [
+        name for name in push_triggered if docs[name]["concurrency"]["cancel-in-progress"] is True
+    ]
+    assert unconditional == [], (
+        f"{unconditional}: `cancel-in-progress: true` also cancels trunk push runs; "
+        f"use {_CANCEL_PULL_REQUESTS_ONLY} (or false, for a deploy)"
+    )
+
+
+# ── Security-scanning workflows: least privilege, asserted ────────────────────
+#
+# Scorecard and CodeQL are the first workflows outside `deploy.yml` that need
+# a write-scoped token (`security-events: write` to upload SARIF; Scorecard's
+# `id-token: write` to publish results). The grants belong on the *job*, so a
+# compromised or misbehaving step in any other job of the same workflow never
+# inherits them, and the workflow-level block stays read-only. `contents:
+# write` is granted nowhere: no workflow in this repository pushes, tags or
+# releases through GITHUB_TOKEN, so any appearance of it is a mistake.
+_SECURITY_SCANNING_WORKFLOWS = ("scorecard.yml", "codeql.yml")
+_SARIF_UPLOAD_SCOPE = "security-events"
+_WRITE = "write"
+_FORBIDDEN_TOKEN_GRANT = ("contents", _WRITE)
+
+
+def _permission_grants(block: object) -> dict[str, str]:
+    """Normalise a `permissions:` block to `{scope: level}`.
+
+    GitHub accepts a mapping, or the shorthand strings `read-all` /
+    `write-all`. `write-all` is flattened to a single synthetic grant so the
+    forbidden-grant check below cannot be dodged by spelling the mapping as a
+    string.
+    """
+    if isinstance(block, dict):
+        return {str(scope): str(level) for scope, level in block.items()}
+    if block == "write-all":
+        return {_FORBIDDEN_TOKEN_GRANT[0]: _WRITE}
+    return {}
+
+
+def test_security_scanning_workflows_declare_minimal_write_permissions() -> None:
+    """`security-events: write` is job-scoped; nothing anywhere gets `contents: write`."""
+    docs = _workflows.workflow_docs()
+    for name in _SECURITY_SCANNING_WORKFLOWS:
+        assert name in docs, f"{name} is missing — the security-scanning workflow set has shrunk"
+        top = _permission_grants(docs[name].get("permissions"))
+        assert _WRITE not in top.values(), (
+            f"{name}: workflow-level permissions grant write ({top}); scope the grant to the job"
+        )
+        uploading = [
+            job
+            for job, spec in _workflows.jobs(name).items()
+            if _permission_grants(spec.get("permissions")).get(_SARIF_UPLOAD_SCOPE) == _WRITE
+        ]
+        assert uploading, f"{name}: no job grants `{_SARIF_UPLOAD_SCOPE}: {_WRITE}` to upload SARIF"
+
+    offenders = [
+        f"{workflow}:{job}"
+        for workflow, job, spec in _all_jobs()
+        if _permission_grants(spec.get("permissions")).get(_FORBIDDEN_TOKEN_GRANT[0]) == _WRITE
+    ] + [
+        f"{workflow} (workflow-level)"
+        for workflow, doc in docs.items()
+        if _permission_grants(doc.get("permissions")).get(_FORBIDDEN_TOKEN_GRANT[0]) == _WRITE
+    ]
+    assert offenders == [], f"`contents: write` is granted by {offenders}; no workflow needs it"
+
+
+# `workflow_dispatch` lets a person pick any branch; the pinned Scorecard
+# action validates the ref before producing SARIF and fails on a non-default
+# one, which would turn an unsupported dispatch into a `notify` issue
+# (Copilot review on PR #123). The analysis job therefore gates itself.
+_SCORECARD_WORKFLOW = "scorecard.yml"
+_DEFAULT_BRANCH_EXPR = "github.event.repository.default_branch"
+
+
+def test_scorecard_skips_manual_dispatches_off_the_default_branch() -> None:
+    jobs = _workflows.jobs(_SCORECARD_WORKFLOW)
+    uploading = [
+        job
+        for job, spec in jobs.items()
+        if _permission_grants(spec.get("permissions")).get(_SARIF_UPLOAD_SCOPE) == _WRITE
+    ]
+    assert uploading, "no Scorecard job uploads SARIF — has the analysis job been renamed?"
+    for job in uploading:
+        guard = str(jobs[job].get("if", ""))
+        assert "workflow_dispatch" in guard and _DEFAULT_BRANCH_EXPR in guard, (
+            f"{_SCORECARD_WORKFLOW}:{job} runs manual dispatches on any branch; the pinned "
+            "action fails off the default branch and the failure reporter files an issue"
+        )
+
+
+def test_eval_gate_scrubs_server_log_before_upload() -> None:
+    """``MANGOMAS_LLM__BASE_URL`` must be scrubbed from uvicorn.log before artifact upload."""
+    steps = _workflows.jobs(_EVAL_GATE_WORKFLOW)["eval-gate"]["steps"]
+    upload_idx = next(
+        idx
+        for idx, step in enumerate(steps)
+        if str(step.get("uses", "")).startswith("actions/upload-artifact")
+        and (step.get("with") or {}).get("name") == "uvicorn-log"
+    )
+    upload_step = steps[upload_idx]
+    assert upload_step["with"]["path"] == "uvicorn.redacted.log"
+    scrub_steps = [
+        idx
+        for idx, step in enumerate(steps[:upload_idx])
+        if "uvicorn.redacted.log" in str(step.get("run", ""))
+    ]
+    assert scrub_steps, "expected a log-scrubbing step writing uvicorn.redacted.log before upload"

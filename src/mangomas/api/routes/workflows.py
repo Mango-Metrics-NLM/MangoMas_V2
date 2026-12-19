@@ -19,6 +19,7 @@ from mangomas.api.models import (
     WorkflowValidateRequest,
     WorkflowValidateResponse,
 )
+from mangomas.composition import select_llm_profile
 from mangomas.composition.agents import (
     STRUCTURED_AGENT_FIELDS,
     STRUCTURED_AGENT_FIELDS_EXTRAS_KEY,
@@ -26,13 +27,13 @@ from mangomas.composition.agents import (
 from mangomas.config import get_settings
 from mangomas.core import AgentResponse
 from mangomas.workflow import execute_workflow, load_workflow, resolve_workflow_source
-from mangomas.workflow.validation import StructuredAgentFields
 
 logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:  # pragma: no cover
     from mangomas.core import Orchestrator
     from mangomas.workflow import WorkflowGraph
+    from mangomas.workflow.validation import StructuredAgentFields
 
 
 def _structured_agents(orch: Orchestrator) -> StructuredAgentFields:
@@ -86,6 +87,10 @@ def build_workflow_router() -> APIRouter:
         ``MaxStepsExceeded`` (422) all flow through the shared error handler.
         """
         orch: Orchestrator = http_request.app.state.orchestrator
+        # An unknown ``metadata["llm_profile"]`` is a 400 before the graph is
+        # even loaded (spec-0040 R2). Every agent node dispatches ``request``
+        # unchanged, so one check here covers the whole graph.
+        select_llm_profile(orch.context.extras, body.request.metadata)
         graph = _load_graph(body.definition, orch)
         return await execute_workflow(graph, body.request, orch=orch)
 

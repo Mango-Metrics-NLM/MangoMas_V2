@@ -14,15 +14,20 @@ decision record.
 | `github/github-mcp-server` | Adopted, shared (`.mcp.json`), optional — needs docker + a PAT |
 | `yamadashy/repomix` | Adopted, shared (`.mcp.json`) |
 | `rtk-ai/rtk` | Adopted, shared (`.claude/settings.json` hook), opt-out available |
-| `thedotmack/claude-mem` | Adopted, shared (`.claude/settings.json` hooks), opt-out available — **pending** (see below) |
+| `thedotmack/claude-mem` | Per-contributor only — user-scoped plugin under `~/.claude/plugins/`; leaves `.claude/settings.json` byte-identical (see below) |
 | `jarrodwatts/claude-hud` | Per-contributor only — **pending confirmation** (see below) |
 | `zilliztech/claude-context` | Rejected — see [ADR-0020](../adr/0020-claude-code-ecosystem-tooling.md) |
 | `hesreallyhim/awesome-claude-code` | Reference/discovery source, not software |
 
 ## Prerequisites
 
-- **Node.js 20+ (LTS)** — the MCP servers and `repomix` are `npx`-invoked;
-  nothing is vendored into this repo (no `package.json`, no lockfile).
+- **Prerequisites:**
+  - **Node.js 20+ (LTS)** — the MCP servers and `repomix` are `npx`-invoked;
+  nothing is vendored into this repo (no `package.json`, no lockfile). On
+  Windows workstations behind a local TLS inspection proxy (`ENV-1`), export the
+  OS root store with `python scripts/bootstrap_gpu_env.py --export-ca-only` and
+  set `NODE_EXTRA_CA_CERTS` as documented in
+  [`docs/tooling/env1-tls-inspection-runbook.md`](env1-tls-inspection-runbook.md).
 - **`uv`** (for `uvx`) — the `git` and `fetch` MCP servers are Python-based
   reference implementations, run via `uvx` rather than a local install.
 - Python/pip prerequisites are unchanged from the main [README](../../README.md).
@@ -207,3 +212,34 @@ Plus one functional smoke test per MCP server (list the repo root via
 and — once installed — a positive-path check that `rtk` actually rewrites
 Bash output rather than only the negative "absent → passes through
 unmodified" path.
+
+## Skill and Agent Extraction Candidates
+
+The following reusable workflows identified during audit triage have either landed
+in `.claude/skills/` or remain recorded as backlog extraction candidates (kept
+outside `.claude/` until an owner and `tests/constants/corpus.py` update are
+scheduled):
+
+- **Landed — `mango-supply-chain`** (`.claude/skills/mango-supply-chain/SKILL.md`,
+  owned by `mango-ci-dev`): Consolidates two-pass secret scanning (`.gitleaks.toml`),
+  `make gitleaks-selftest`, worktree/dependency allowlist parity (`.gitignore` /
+  `.dockerignore` / `.gitleaks.toml`), and lockfile / SBOM checks.
+- **Landed — `mango-soft-deploy`** (`.claude/skills/mango-soft-deploy/SKILL.md`,
+  owned by `mango-ci-dev`): Extracts the Cloud Run non-`z` probe smoke,
+  WIF SA impersonation with `--audiences`, two-credential invoke, and Vertex
+  `LOCATION=global` checklist from `mango-deploy` / `mango-gcp-demo`.
+- **`mango-local-e2e`** (backlog): Standardize gated local hardware verification
+  (`make embeddings-local`, `make gpu`, `CUDA_VISIBLE_DEVICES=-1` fail-loud check,
+  `make studio-probe-mock`, and live LM Studio runs) with P1/P2 environment guards.
+- **`mango-contract-sync`** (backlog): Guide synchronized updates across
+  `mango-integration-contracts/`, `src/mangomas/`, `eval_harness_bridge/`,
+  `scripts/guard_probe_manifest.json`, and P1/P2 `mypy --strict` typing checks.
+- **`mango-aqa-pr-handoff`** (backlog): Bundle origin-delta AQA triage, `make gate`,
+  `make guard-probe`, `docs/testing/rca-*.md` updates, and Tier-C PR packaging.
+
+Note: Updating existing skills/docs for corpus additions preserves `EXPECTED_SKILL_SLUGS`
+and `AGENT_SKILL_OWNERS` parity in `tests/constants/corpus.py`.
+
+`scripts/run_workflow_e2e.py` remains intentionally unowned in
+`UNOWNED_SCRIPT_ENTRY_POINTS` (`tests/constants/corpus.py`) because it is an
+interactive local-LM-Studio workflow harness driver with no automated CI caller.

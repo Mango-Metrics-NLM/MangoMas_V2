@@ -40,8 +40,9 @@ separate Cloud Run service built from the same base manifest. See
 - Runtime secrets (API keys, DB URLs) come from **GCP Secret Manager**
   (`MANGOMAS_SECRETS__PROVIDER=gcp`), injected as `secretKeyRef` or resolved via
   `LLMSettings.secret_ref` — never baked into the image or the manifest.
-- Container is **non-root**, honours `$PORT`, and exposes `/healthz` (liveness)
-  + `/readyz` (readiness).
+- Container is **non-root**, honours `$PORT`, and exposes `/health` (liveness)
+  + `/ready` (readiness). `/healthz` and `/readyz` remain FastAPI aliases;
+  Cloud Run known-issues recommend avoiding public paths ending in `z`.
 
 ## Runtime environment-variable contract
 
@@ -78,6 +79,7 @@ configuration table; this is the deploy-time contract by settings group.
 | `MANGOMAS_VECTOR__` | Vector store (RAG, opt-in) |
 | `MANGOMAS_RAG__` | Chunking parameters (RAG, opt-in) |
 | `MANGOMAS_WORKFLOW__` | Declarative workflow-graph dispatch (opt-in) |
+| `MANGOMAS_REPAIR__` | Repair-loop oracle isolation policy and backend (workstation / CI only; default `none`) |
 
 Recommended production baseline: `MANGOMAS_ENV=prod`,
 `MANGOMAS_LOG__FORMAT=json`, `MANGOMAS_TELEMETRY__EXPORTER=gcp`,
@@ -101,7 +103,7 @@ the built image (the `docker-smoke` CI job).
 
 | Selected by | Extra in the image | Required settings | Smoke import |
 |---|---|---|---|
-| `MANGOMAS_LLM__PROVIDER=vertex` | `vertex` | `MANGOMAS_LLM__PROJECT_ID`, `MANGOMAS_LLM__MODEL` | `vertexai` |
+| `MANGOMAS_LLM__PROVIDER=vertex` | `vertex` | `MANGOMAS_LLM__PROJECT_ID`, `MANGOMAS_LLM__MODEL` | `google.genai` |
 | `MANGOMAS_DB__PROVIDER=postgres` | `postgres` | `MANGOMAS_DB__URL` (secretKeyRef) | `asyncpg` |
 | `MANGOMAS_SECRETS__PROVIDER=gcp` | `gcp` | `MANGOMAS_SECRETS__PROJECT_ID` | `google.cloud.secretmanager` |
 | `MANGOMAS_TELEMETRY__EXPORTER=gcp` | `gcp` | — | `opentelemetry.exporter.cloud_trace` |
@@ -202,10 +204,12 @@ selected ref (`plan` refuses a mismatch; the GitHub Environment rule is what
 enforces it against a modified workflow). The
 workflow applies the rendered manifest in full (spec-0024) — an image-only
 `gcloud run deploy` would drop every env var, `secretKeyRef`, probe, resource
-limit and autoscaling bound above — and then smoke-probes `/healthz` +
-`/readyz` on the deployed revision with an identity token (the service is
-private: `services replace` never creates an `allUsers` invoker binding). To
-deploy locally instead, mirror the workflow:
+limit and autoscaling bound above — and then smoke-probes `/health` +
+`/ready` on the deployed revision with an identity token (the service is
+private: `services replace` never creates an `allUsers` invoker binding;
+Cloud Run known-issues reserve some paths ending in `z`, and exact
+`/healthz` is answered by Google Frontend with HTML 404). To deploy
+locally instead, mirror the workflow:
 
 ```bash
 export PROJECT_ID=my-project REGION=us-central1 LLM_MODEL=gemini-2.5-flash
@@ -217,7 +221,15 @@ make deploy-render ENVIRONMENT="$ENVIRONMENT" IMAGE="$IMAGE"   # -> rendered-ser
 make deploy-apply                                               # gcloud run services replace
 
 URL="$(gcloud run services describe mangomas-qa --region us-central1 --format 'value(status.url)')"
-TOKEN="$(gcloud auth print-identity-token)"   # caller needs roles/run.invoker
-curl -fsS -H "Authorization: Bearer ${TOKEN}" "${URL}/healthz"
-curl -fsS -H "Authorization: Bearer ${TOKEN}" "${URL}/readyz"
+# Human ADC with roles/run.invoker can omit impersonation. CI WIF cannot mint
+# an ID token directly — mirror deploy.yml: impersonate the deploy SA and set
+# --audiences to the service URL.
+TOKEN="$(gcloud auth print-identity-token)"   # or: --impersonate-service-account=… --audiences="${URL}"
+curl -fsS -H "Authorization: Bearer ${TOKEN}" "${URL}/health"
+curl -fsS -H "Authorization: Bearer ${TOKEN}" "${URL}/ready"
+# Authenticated app routes: keep IAM off Authorization (auth prefers Bearer).
+# curl -fsS -H "X-Serverless-Authorization: Bearer ${TOKEN}" \
+#   -H "X-API-Key: ${API_TOKEN}" -H "Content-Type: application/json" \
+#   -d '{"messages":[{"role":"user","content":"hi"}]}' \
+#   "${URL}/agents/chat/invoke"
 ```

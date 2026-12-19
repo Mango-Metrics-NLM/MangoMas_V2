@@ -120,10 +120,17 @@ SIGNAL_TTL_SECONDS_ENV: str = "MANGOMAS_SIGNAL__TTL_SECONDS"
 # delimiter parses as no override at all and the setting silently keeps its
 # default, which for these two means the restriction is simply not applied.
 LLM_ALLOWED_MODELS_ENV: str = "MANGOMAS_LLM__ALLOWED_MODELS"
+# spec-0040: the provider allowlist is nested too, and the profile group is a
+# dict keyed by a slug — a wrong delimiter in either shape parses as "no
+# profile configured", which is the permissive default.
+LLM_PROVIDER_ALLOWLIST_ENV: str = "MANGOMAS_LLM__PROVIDER_ALLOWLIST"
+LLM_PROFILE_PROVIDER_ENV: str = "MANGOMAS_LLM_PROFILES__FAST__PROVIDER"
+LLM_PROFILE_MODEL_ENV: str = "MANGOMAS_LLM_PROFILES__FAST__MODEL"
 WORKFLOW_ALLOW_INLINE_DEFINITION_ENV: str = "MANGOMAS_WORKFLOW__ALLOW_INLINE_DEFINITION"
 WORKFLOW_ENABLED_ENV: str = "MANGOMAS_WORKFLOW__ENABLED"
 WORKFLOW_DEFINITION_ENV: str = "MANGOMAS_WORKFLOW__DEFINITION"
 LLM_MODEL_ENV: str = "MANGOMAS_LLM__MODEL"
+LLM_TEMPERATURE_ENV: str = "MANGOMAS_LLM__TEMPERATURE"
 
 # A model name that is *not* the LLM default, so an allowlist built from it
 # genuinely excludes the default rather than accidentally containing it.
@@ -181,6 +188,7 @@ EXPECTED_SKILL_SLUGS: frozenset[str] = frozenset(
     {
         "mango-adapter",
         "mango-agent-add",
+        "mango-aqa",
         "mango-cognitive",
         "mango-composition-builder",
         "mango-config",
@@ -190,15 +198,34 @@ EXPECTED_SKILL_SLUGS: frozenset[str] = frozenset(
         "mango-error",
         "mango-eval",
         "mango-eval-runner",
+        "mango-gcp-demo",
         "mango-harness",
         "mango-mutation-proof",
         "mango-observability",
         "mango-promote",
         "mango-rag",
         "mango-release",
+        "mango-repair-loop",
+        "mango-sandbox",
+        "mango-soft-deploy",
+        "mango-supply-chain",
         "mango-testing",
         "mango-topology",
         "mango-workflow",
+        "mango-workflow-generator",
+    }
+)
+
+# Skills intentionally cross-cutting rather than owned by a single write-capable
+# specialist in AGENT_SKILL_OWNERS (mirrored by SKILL_UNMAPPED_AGENT_SLUGS for
+# agents). Enforces a total partition over EXPECTED_SKILL_SLUGS.
+CROSS_CUTTING_SKILL_SLUGS: frozenset[str] = frozenset(
+    {
+        "mango-composition-builder",
+        "mango-coverage-audit",
+        "mango-decompose",
+        "mango-eval-runner",
+        "mango-promote",
         "mango-workflow-generator",
     }
 )
@@ -501,7 +528,7 @@ RETIRED_AGENTS_DIR_RELPATH: str = ".github/agents"
 # reintroduce the convention — a file nothing loads cannot be kept honest.
 RETIRED_STRAY_AGENT_FILENAME: str = "agent.md"
 
-# The 25 agents, by slug. Set equality, so a change names what appeared or
+# The 27 agents, by slug. Set equality, so a change names what appeared or
 # vanished and editing this tuple is the review record.
 EXPECTED_AGENT_SLUGS: tuple[str, ...] = (
     "mango-adr-author",
@@ -542,6 +569,32 @@ ROUTER_AGENT_SLUGS: frozenset[str] = frozenset(
 WRITE_CAPABLE_AGENT_SLUGS: frozenset[str] = frozenset(
     {
         "mango-adr-author",
+        "mango-agent-impl-dev",
+        "mango-api-impl-dev",
+        "mango-ci-dev",
+        "mango-cli-dev",
+        "mango-error-taxonomy-dev",
+        "mango-eval-dev",
+        "mango-fake-builder",
+        "mango-harness-dev",
+        "mango-hypothesis-fuzz",
+        "mango-integration-runner",
+        "mango-llm-adapter-dev",
+        "mango-orchestrator-dev",
+        "mango-rag-dev",
+        "mango-schema-evolution",
+        "mango-secrets-dev",
+        "mango-sse-streamer",
+        "mango-storage-adapter-dev",
+        "mango-telemetry-exporter-dev",
+        "mango-workflow-graph-dev",
+    }
+)
+# Agents holding `Bash` (spec-0043). Pinned by set equality alongside
+# WRITE_CAPABLE_AGENT_SLUGS because `Bash` is write-capable and executes
+# host commands unsandboxed on native Windows.
+BASH_CAPABLE_AGENT_SLUGS: frozenset[str] = frozenset(
+    {
         "mango-agent-impl-dev",
         "mango-api-impl-dev",
         "mango-ci-dev",
@@ -608,19 +661,26 @@ MIN_CORPUS_TRACEABILITY_REFS: int = 4
 # steps are their own operating loop, not a recipe a skill owns.
 AGENT_SKILL_OWNERS: dict[str, tuple[str, ...]] = {
     "mango-adr-author": ("mango-release",),
-    "mango-agent-impl-dev": ("mango-agent-add", "mango-cognitive"),
+    "mango-agent-impl-dev": ("mango-agent-add", "mango-cognitive", "mango-repair-loop"),
     "mango-api-impl-dev": ("mango-observability", "mango-config"),
-    "mango-ci-dev": ("mango-deploy", "mango-mutation-proof"),
+    "mango-ci-dev": (
+        "mango-aqa",
+        "mango-deploy",
+        "mango-gcp-demo",
+        "mango-mutation-proof",
+        "mango-soft-deploy",
+        "mango-supply-chain",
+    ),
     "mango-error-taxonomy-dev": ("mango-error",),
     "mango-eval-dev": ("mango-eval",),
     "mango-fake-builder": ("mango-testing",),
-    "mango-harness-dev": ("mango-harness",),
+    "mango-harness-dev": ("mango-harness", "mango-sandbox"),
     "mango-hypothesis-fuzz": ("mango-testing",),
-    "mango-integration-runner": ("mango-testing",),
+    "mango-integration-runner": ("mango-aqa", "mango-testing"),
     "mango-llm-adapter-dev": ("mango-adapter",),
     "mango-orchestrator-dev": ("mango-topology", "mango-observability"),
     "mango-pr-watcher": ("mango-release",),
-    "mango-rag-dev": ("mango-rag",),
+    "mango-rag-dev": ("mango-aqa", "mango-rag"),
     "mango-schema-evolution": ("mango-agent-add",),
     # Two skills, deliberately: `mango-adapter` supplies the Protocol-first
     # contract and the fake pattern, but its "register the factory" rule and
@@ -779,11 +839,37 @@ RETIRED_CHANGELOG_HEADING: str = "### Breaking Changes"
 # Claude Code permission rules in `.claude/settings.json`. Pinned by set
 # equality: nothing else in the suite asserted anything about `permissions`, so
 # a rule could be dropped, or added unreviewed, in total silence.
+EXPECTED_ALLOW_RULES: frozenset[str] = frozenset(
+    {
+        "Bash(python -m pytest:*)",
+        "Bash(python -m ruff:*)",
+        "Bash(python -m mypy:*)",
+        "Bash(python scripts/check_coverage.py)",
+        "Bash(python scripts/check_protected_paths.py:*)",
+        "Bash(python scripts/guard_probe.py)",
+        "Bash(python scripts/harness_config_audit.py)",
+        "Bash(python scripts/harness_session_start.py)",
+        "Bash(python scripts/lint_agent_frontmatter.py:*)",
+        "Bash(python scripts/studio_consumer_probe.py:*)",
+        "Bash(git status:*)",
+        "Bash(git diff:*)",
+        "Bash(git log:*)",
+        "Bash(git show:*)",
+        "Bash(git branch:*)",
+        "Bash(gh pr view:*)",
+        "Bash(gh pr list:*)",
+        "Bash(gh pr checks:*)",
+    }
+)
 EXPECTED_DENY_RULES: frozenset[str] = frozenset(
     {
         "Bash(rm -rf:*)",
+        "Bash(rm -fr:*)",
+        "Bash(Remove-Item -Recurse:*)",
         "Bash(git push --force:*)",
         "Bash(git push -f:*)",
+        "Bash(git reset --hard:*)",
+        "Bash(git clean -f:*)",
         # The two settings files, not `.claude/**`. The rationale for denying
         # anything here is that nothing legitimately needs Claude Code to
         # rewrite its own permissions mid-session — and that argues for these
@@ -794,6 +880,9 @@ EXPECTED_DENY_RULES: frozenset[str] = frozenset(
         # Gitignored, still loaded, and able to add `permissions.allow` entries
         # — so it is the more useful of the two to deny.
         "Edit(/.claude/settings.local.json)",
+        # Governance-surface files that auto-execute or load MCP servers.
+        "Edit(/sitecustomize.py)",
+        "Edit(/.mcp.json)",
         # spec-0022 R4: MCP filesystem-write and git-mutation tools bypass both
         # the `Edit|Write|NotebookEdit` PreToolUse matcher and the `Edit(...)`
         # deny rules — the MCP half of the gap ADR-0021 explicitly concedes.
@@ -872,6 +961,7 @@ __all__ = [
     "AGENT_SLUG_PREFIX",
     "AGENT_TRIGGER_PHRASE_PATTERN",
     "ANCHORED_RULE_PATH_PREFIX",
+    "BASH_CAPABLE_AGENT_SLUGS",
     "BASH_RULE_PREFIX",
     "BASH_RULE_WILDCARD_SUFFIX",
     "CLAUDE_AGENTS_DIR_RELPATH",
@@ -880,10 +970,12 @@ __all__ = [
     "CLAUDE_SKILLS_DIR_RELPATH",
     "CORPUS_DOC_RELPATHS",
     "CREDENTIALED_MCP_SERVERS",
+    "CROSS_CUTTING_SKILL_SLUGS",
     "ENV_FLAG_OFF",
     "ENV_FLAG_ON",
     "ENV_INTERPOLATION_PREFIX",
     "EXPECTED_AGENT_SLUGS",
+    "EXPECTED_ALLOW_RULES",
     "EXPECTED_DENY_RULES",
     "EXPECTED_SKILL_SLUGS",
     "HARNESS_CONFIG_AUDIT_MODE_ENV",
@@ -894,6 +986,10 @@ __all__ = [
     "LEGACY_AGENT_FIELDS",
     "LIVE_CORPUS_COUNT_DOCS",
     "LLM_ALLOWED_MODELS_ENV",
+    "LLM_PROFILE_MODEL_ENV",
+    "LLM_PROFILE_PROVIDER_ENV",
+    "LLM_PROVIDER_ALLOWLIST_ENV",
+    "LLM_TEMPERATURE_ENV",
     "MALFORMED_AGENT_FRONTMATTER_MISSING_TOOLS",
     "MALFORMED_SKILL_FRONTMATTER_SHORT_DESCRIPTION",
     "MAX_ROUTER_DESCRIPTION_JACCARD",

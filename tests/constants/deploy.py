@@ -64,6 +64,11 @@ AUTH_SECRET_REF_VAR: Final[str] = _var("AUTH", "SECRET_REF")
 API_MAX_BODY_BYTES_VAR: Final[str] = _var("API", "MAX_BODY_BYTES")
 API_MAX_CONCURRENT_REQUESTS_VAR: Final[str] = _var("API", "MAX_CONCURRENT_REQUESTS")
 DB_URL_VAR: Final[str] = _var("DB", "URL")
+LLM_LOCATION_VAR: Final[str] = _var("LLM", "LOCATION")
+# Publisher Gemini on the soft-deploy project is served from the global
+# endpoint (regional 2.5/2.0 IDs 404). Test-scoped — not Settings' default
+# ``us-central1``, which remains correct for regional Vertex workloads.
+VERTEX_PUBLISHER_LOCATION: Final[str] = "global"
 
 
 @dataclass(frozen=True)
@@ -95,10 +100,10 @@ PROVIDER_REQUIREMENTS: Final[tuple[ProviderRequirement, ...]] = (
         name="vertex",
         selector=(_var("LLM", "PROVIDER"), "vertex"),
         extra="vertex",
-        # `project_id` is forwarded to vertexai.init; `model` must not be the
-        # LM Studio default `local-model`.
+        # `project_id` and `model` reach `google.genai.Client`; `model` must not
+        # stay at the LM Studio default `local-model`.
         required=(_var("LLM", "PROJECT_ID"), _var("LLM", "MODEL")),
-        smoke_module="vertexai",
+        smoke_module="google.genai",
     ),
     ProviderRequirement(
         name="postgres",
@@ -147,6 +152,7 @@ ENV_EXAMPLE_INTENTIONAL_OVERRIDES: Final[frozenset[str]] = frozenset(
         _var("LLM", "PROVIDER"),  # the Vertex block switches the provider
         _var("LLM", "MODEL"),  # ...and shows a Vertex model id
         _var("LLM", "ALLOWED_MODELS"),  # a non-empty roster is the illustrative case
+        _var("LLM", "PROVIDER_ALLOWLIST"),  # ...and so is a non-empty provider roster
         _var("DB", "PROVIDER"),  # the Cloud SQL block
         _var("DB", "URL"),  # ...with a postgresql:// shape, not the sqlite default
         _var("SECRETS", "PROVIDER"),  # the Secret Manager block

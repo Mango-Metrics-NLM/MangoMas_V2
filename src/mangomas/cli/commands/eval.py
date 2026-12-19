@@ -23,11 +23,15 @@ import mangomas.eval.sources
 import mangomas.eval.targets  # noqa: F401 — registers built-in targets
 from mangomas.cli import _runtime
 from mangomas.cli.commands._eval_config import (
+    _COMPOSITE_SCORER,
     _build_dataset_source,
+    _build_scorer,
     _build_sinks,
     _build_target,
+    _provenance_labels,
     _resolve_gating,
     _resolve_regression,
+    _seed_judge_options,
 )
 from mangomas.cli.exit_codes import EVAL_GATE_EXIT_CODE, EXIT_CONFIG_ERROR, EXIT_RUNTIME_ERROR
 from mangomas.config import get_settings
@@ -41,8 +45,8 @@ from mangomas.eval import (
     evaluate_regression_gate,
     load_baseline,
     merge_gate_results,
-    scorer_registry,
 )
+from mangomas.eval.gate import scorer_independent_row_ids
 
 if TYPE_CHECKING:  # pragma: no cover
     from mangomas.eval import GateResult, Sink
@@ -82,6 +86,7 @@ async def _evaluate_run_gates(
     min_pass_rate: float | None,
     fail_on_error: bool,
     max_mean_cost_usd: float | None,
+    min_pass_pow_k: float | None = None,
     baseline: EvalReport | None,
     max_mean_score_drop: float | None,
     max_pass_rate_drop: float | None,
@@ -100,6 +105,7 @@ async def _evaluate_run_gates(
             min_pass_rate=min_pass_rate,
             fail_on_error=fail_on_error,
             max_mean_cost_usd=max_mean_cost_usd,
+            min_pass_pow_k=min_pass_pow_k,
         )
         if gating_engaged
         else None
@@ -112,6 +118,8 @@ async def _evaluate_run_gates(
             max_mean_score_drop=max_mean_score_drop,
             max_pass_rate_drop=max_pass_rate_drop,
             allow_new_failures=allow_new_failures,
+            judge=report.judge,
+            scorer_independent_rows=scorer_independent_row_ids(report),
         )
     return merge_gate_results([threshold_gate, regression_gate])
 
@@ -134,6 +142,148 @@ def _finish_eval(
         raise typer.Exit(code=EVAL_GATE_EXIT_CODE)
 
 
+def _run_eval_pipeline(
+    *,
+    dataset_path: str | None,
+    dataset_source: str | None,
+    scorer: list[str] | None,
+    agent: str | None,
+    target: str | None,
+    parallelism: int | None,
+    fail_fast: bool | None,
+    output_json: str | None,
+    gate: bool | None,
+    min_mean_score: float | None,
+    min_pass_rate: float | None,
+    fail_on_error: bool | None,
+    max_mean_cost_usd: float | None,
+    baseline: str | None,
+    max_mean_score_drop: float | None,
+    max_pass_rate_drop: float | None,
+    allow_new_failures: bool | None,
+    trials: int | None = None,
+    min_pass_pow_k: float | None = None,
+) -> None:
+    """Resolve eval config, run the dataset, emit sinks, and apply the gate."""
+    settings = get_settings()
+    cfg = settings.eval
+    ensure_eval_plugins(settings)
+    scorer_names = list(scorer) if scorer else [cfg.scorer]
+    scorer_name = scorer_names[0] if len(scorer_names) == 1 else _COMPOSITE_SCORER
+    target_name = target or cfg.target
+    source_name = dataset_source or cfg.dataset_source
+    effective_parallelism = parallelism if parallelism is not None else cfg.parallelism
+    effective_fail_fast = fail_fast if fail_fast is not None else cfg.fail_fast
+    effective_trials = trials if trials is not None else cfg.trials
+    for flag_name, count in (("parallelism", effective_parallelism), ("trials", effective_trials)):
+        if count < 1:
+            logger.warning("Invalid eval CLI argument: %s=%s", flag_name, count)
+            typer.echo(f"Eval configuration error: {flag_name} must be >= 1; got {count}", err=True)
+            raise typer.Exit(code=EXIT_CONFIG_ERROR)
+    logger.debug(
+        "Eval run starting",
+        extra={"event": "eval_run_start", "scorer": scorer_name, "target": target_name},
+    )
+    (
+        gating_engaged,
+        eff_min_mean,
+        eff_min_pass,
+        eff_fail_on_error,
+        eff_max_mean_cost,
+        eff_min_pass_pow_k,
+    ) = _resolve_gating(
+        gate=gate,
+        min_mean_score=min_mean_score,
+        min_pass_rate=min_pass_rate,
+        fail_on_error=fail_on_error,
+        max_mean_cost_usd=max_mean_cost_usd,
+        min_pass_pow_k=min_pass_pow_k,
+        cfg=cfg,
+    )
+    effective_baseline, eff_max_mean_drop, eff_max_pass_drop, eff_allow_new = _resolve_regression(
+        baseline=baseline,
+        max_mean_score_drop=max_mean_score_drop,
+        max_pass_rate_drop=max_pass_rate_drop,
+        allow_new_failures=allow_new_failures,
+        cfg=cfg,
+    )
+    try:
+        scorer_instance = _build_scorer(
+            scorer_names,
+            _seed_judge_options(
+                scorer_names,
+                cfg.scorer_options,
+                cfg=cfg,
+                base_model=settings.llm.model,
+                profile_models={
+                    name: profile.model for name, profile in settings.llm_profiles.items()
+                },
+            ),
+        )
+        sinks = _build_sinks(
+            list(cfg.sinks), cfg.sink_options, output_json, output_dir=cfg.output_dir
+        )
+        target_instance = _build_target(target_name, cfg.target_options, agent, cfg.agent)
+        source_instance = _build_dataset_source(
+            source_name, cfg.dataset_source_options, dataset_path, cfg.dataset_path
+        )
+        baseline_report = (
+            asyncio.run(load_baseline(effective_baseline)) if effective_baseline else None
+        )
+    except MangomasError as exc:
+        logger.warning(
+            "Eval configuration error",
+            extra={"error_type": type(exc).__name__, "error": str(exc)},
+        )
+        detail = f" ({exc.detail})" if exc.detail else ""
+        typer.echo(f"Eval configuration error: {exc}{detail}", err=True)
+        raise typer.Exit(code=EXIT_CONFIG_ERROR) from exc
+
+    orch = _runtime.build_or_exit(config_exit_code=EXIT_CONFIG_ERROR)
+    try:
+        runner = EvalRunner(
+            orch,
+            scorer_instance,
+            parallelism=effective_parallelism,
+            fail_fast=effective_fail_fast,
+            slice_key=cfg.slice_key,
+            trials=effective_trials,
+            provenance_labels=_provenance_labels(
+                settings, target_name, scorer_names, agent_flag=agent
+            ),
+        )
+    except BaseException:
+        asyncio.run(_runtime._close_orchestrator(orch))
+        raise
+
+    async def _run_eval() -> tuple[EvalReport, GateResult | None, BaseException | None]:
+        try:
+            dataset = await source_instance.load()
+            report = await runner.run(dataset, target=target_instance)
+        finally:
+            await _runtime._close_orchestrator(orch)
+        gate_result = await _evaluate_run_gates(
+            report,
+            gating_engaged=gating_engaged,
+            min_mean_score=eff_min_mean,
+            min_pass_rate=eff_min_pass,
+            fail_on_error=eff_fail_on_error,
+            max_mean_cost_usd=eff_max_mean_cost,
+            min_pass_pow_k=eff_min_pass_pow_k,
+            baseline=baseline_report,
+            max_mean_score_drop=eff_max_mean_drop,
+            max_pass_rate_drop=eff_max_pass_drop,
+            allow_new_failures=eff_allow_new,
+        )
+        sink_error = await _emit_sinks(sinks, report, gate_result)
+        return report, gate_result, sink_error
+
+    _report, gate_result, sink_error = _runtime.run_or_exit(
+        _run_eval(), failure_label="Eval run failed", runtime_exit_code=EXIT_RUNTIME_ERROR
+    )
+    _finish_eval(output_json=output_json, sink_error=sink_error, gate_result=gate_result)
+
+
 def eval_cmd(
     dataset_path: str | None = typer.Option(
         None,
@@ -146,11 +296,14 @@ def eval_cmd(
         "--dataset-source",
         help="Dataset source: jsonl|inline|langfuse (default from MANGOMAS_EVAL__DATASET_SOURCE).",
     ),
-    scorer: str | None = typer.Option(
+    scorer: list[str] | None = typer.Option(  # noqa: B008 — Typer repeatable option; a list is the only multi-value shape it accepts
         None,
         "--scorer",
         "-s",
-        help="Scorer name (default from MANGOMAS_EVAL__SCORER).",
+        help=(
+            "Scorer name (default from MANGOMAS_EVAL__SCORER). Repeat to grade every row "
+            "with several scorers, recorded separately (spec-0045 `composite`)."
+        ),
     ),
     agent: str | None = typer.Option(
         None,
@@ -174,6 +327,15 @@ def eval_cmd(
         None,
         "--fail-fast/--no-fail-fast",
         help="Cancel remaining rows after the first non-pass.",
+    ),
+    trials: int | None = typer.Option(
+        None,
+        "--trials",
+        "-k",
+        help=(
+            "Attempts per row; a row passes only when all k pass, so pass_rate is "
+            "pass^k (default from MANGOMAS_EVAL__TRIALS)."
+        ),
     ),
     output_json: str | None = typer.Option(
         None,
@@ -206,6 +368,11 @@ def eval_cmd(
         "--max-mean-cost-usd",
         help="Fail (exit 3) if mean_cost_usd exceeds this USD threshold.",
     ),
+    min_pass_pow_k: float | None = typer.Option(
+        None,
+        "--min-pass-pow-k",
+        help="Fail (exit 3) if pass_pow_k < this threshold; requires --trials >= 2.",
+    ),
     baseline: str | None = typer.Option(
         None,
         "--baseline",
@@ -230,92 +397,24 @@ def eval_cmd(
 ) -> None:
     """Run the configured scorer over a JSONL dataset, emit to sinks, and gate."""
     _runtime.configure_cli_logging(verbose=verbose)
-
-    settings = get_settings()
-    cfg = settings.eval
-    # Layer in any entry-point scorer/sink/target/source plugins (no-op unless enabled).
-    ensure_eval_plugins(settings)
-
-    scorer_name = scorer or cfg.scorer
-    target_name = target or cfg.target
-    source_name = dataset_source or cfg.dataset_source
-    effective_parallelism = parallelism if parallelism is not None else cfg.parallelism
-    effective_fail_fast = fail_fast if fail_fast is not None else cfg.fail_fast
-
-    gating_engaged, eff_min_mean, eff_min_pass, eff_fail_on_error, eff_max_mean_cost = (
-        _resolve_gating(
-            gate=gate,
-            min_mean_score=min_mean_score,
-            min_pass_rate=min_pass_rate,
-            fail_on_error=fail_on_error,
-            max_mean_cost_usd=max_mean_cost_usd,
-            cfg=cfg,
-        )
-    )
-
-    effective_baseline, eff_max_mean_drop, eff_max_pass_drop, eff_allow_new = _resolve_regression(
+    _run_eval_pipeline(
+        dataset_path=dataset_path,
+        dataset_source=dataset_source,
+        scorer=scorer,
+        agent=agent,
+        target=target,
+        parallelism=parallelism,
+        fail_fast=fail_fast,
+        output_json=output_json,
+        gate=gate,
+        min_mean_score=min_mean_score,
+        min_pass_rate=min_pass_rate,
+        fail_on_error=fail_on_error,
+        max_mean_cost_usd=max_mean_cost_usd,
+        min_pass_pow_k=min_pass_pow_k,
+        trials=trials,
         baseline=baseline,
         max_mean_score_drop=max_mean_score_drop,
         max_pass_rate_drop=max_pass_rate_drop,
         allow_new_failures=allow_new_failures,
-        cfg=cfg,
     )
-
-    # Build scorer + sinks up front so misconfiguration fails fast (exit 2)
-    # before a (potentially long) eval run.
-    try:
-        scorer_factory = scorer_registry.get(scorer_name)
-        scorer_instance = scorer_factory(dict(cfg.scorer_options))
-        sinks = _build_sinks(list(cfg.sinks), cfg.sink_options, output_json)
-        target_instance = _build_target(target_name, cfg.target_options, agent, cfg.agent)
-        source_instance = _build_dataset_source(
-            source_name, cfg.dataset_source_options, dataset_path, cfg.dataset_path
-        )
-        # Parse the baseline up front so a missing *or malformed* file is exit 2
-        # (config) before any LLM spend — previously only existence was checked
-        # here and a malformed file surfaced as exit 1 after the full run, with
-        # no sink output.
-        baseline_report = (
-            asyncio.run(load_baseline(effective_baseline)) if effective_baseline else None
-        )
-    except MangomasError as exc:
-        detail = f" ({exc.detail})" if exc.detail else ""
-        typer.echo(f"Eval configuration error: {exc}{detail}", err=True)
-        raise typer.Exit(code=EXIT_CONFIG_ERROR) from exc
-
-    orch = _runtime.build_or_exit(config_exit_code=EXIT_CONFIG_ERROR)
-    runner = EvalRunner(
-        orch,
-        scorer_instance,
-        parallelism=effective_parallelism,
-        fail_fast=effective_fail_fast,
-    )
-
-    async def _run_eval() -> tuple[EvalReport, GateResult | None, BaseException | None]:
-        try:
-            dataset = await source_instance.load()
-            report = await runner.run(dataset, target=target_instance)
-        finally:
-            await _runtime._close_orchestrator(orch)
-        gate_result = await _evaluate_run_gates(
-            report,
-            gating_engaged=gating_engaged,
-            min_mean_score=eff_min_mean,
-            min_pass_rate=eff_min_pass,
-            fail_on_error=eff_fail_on_error,
-            max_mean_cost_usd=eff_max_mean_cost,
-            baseline=baseline_report,
-            max_mean_score_drop=eff_max_mean_drop,
-            max_pass_rate_drop=eff_max_pass_drop,
-            allow_new_failures=eff_allow_new,
-        )
-        sink_error = await _emit_sinks(sinks, report, gate_result)
-        return report, gate_result, sink_error
-
-    try:
-        _report, gate_result, sink_error = asyncio.run(_run_eval())
-    except MangomasError as exc:
-        typer.echo(f"Eval run failed: {exc}", err=True)
-        raise typer.Exit(code=EXIT_RUNTIME_ERROR) from exc
-
-    _finish_eval(output_json=output_json, sink_error=sink_error, gate_result=gate_result)

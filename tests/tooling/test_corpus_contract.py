@@ -28,8 +28,10 @@ from tests.constants import (
     AGENT_SKILL_OWNERS,
     AGENT_SLUG_PREFIX,
     AGENT_TRIGGER_PHRASE_PATTERN,
+    BASH_CAPABLE_AGENT_SLUGS,
     CLAUDE_SKILLS_DIR_RELPATH,
     CORPUS_DOC_RELPATHS,
+    CROSS_CUTTING_SKILL_SLUGS,
     EXPECTED_AGENT_SLUGS,
     EXPECTED_SKILL_SLUGS,
     HARNESS_SKILL_SLUG,
@@ -51,6 +53,7 @@ from tests.constants import (
     UNOWNED_SOURCE_SURFACES,
     WRITE_CAPABLE_AGENT_SLUGS,
 )
+from tests.tooling._corpus import is_ignored_repo_walk_path
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _SKILLS_DIR = _REPO_ROOT / CLAUDE_SKILLS_DIR_RELPATH
@@ -268,6 +271,57 @@ def test_write_capable_agents_match_the_reviewed_set() -> None:
         f"gained write access: {sorted(write_capable - set(WRITE_CAPABLE_AGENT_SLUGS))}; "
         f"lost it: {sorted(set(WRITE_CAPABLE_AGENT_SLUGS) - write_capable)}"
     )
+
+
+def test_bash_capable_agents_match_the_reviewed_set() -> None:
+    """Pin agents holding ``Bash`` by set equality (spec-0043).
+
+    On native Windows, Claude Code runs ``Bash`` commands unsandboxed, and
+    ``Bash`` can write any file or invoke subprocesses outside the
+    ``Edit|Write|NotebookEdit`` matcher. Granting ``Bash`` to an agent
+    must be an explicit reviewed change to :data:`BASH_CAPABLE_AGENT_SLUGS`.
+    """
+    bash_capable = {slug for slug, fm in _agents().items() if "Bash" in set(_tool_tokens(fm))}
+    assert bash_capable == set(BASH_CAPABLE_AGENT_SLUGS), (
+        f"gained Bash access: {sorted(bash_capable - set(BASH_CAPABLE_AGENT_SLUGS))}; "
+        f"lost it: {sorted(set(BASH_CAPABLE_AGENT_SLUGS) - bash_capable)}"
+    )
+
+
+_FORBIDDEN_CORPUS_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (
+        re.compile(r"\bdangerouslyDisableSandbox\b"),
+        "must not instruct agents to set dangerouslyDisableSandbox",
+    ),
+    (
+        re.compile(r"\bgit\s+commit\b[^\n]*--no-verify\b"),
+        "must not instruct agents to bypass pre-commit hooks with --no-verify",
+    ),
+    (
+        re.compile(r"\b(?:curl|wget)\b[^\n|]*\|\s*(?:sh|bash|pwsh|powershell)\b", re.IGNORECASE),
+        "must not instruct agents to pipe remote scripts into a shell",
+    ),
+    (
+        re.compile(r"\bInvoke-Expression\b", re.IGNORECASE),
+        "must not instruct agents to run Invoke-Expression on untrusted input",
+    ),
+)
+
+
+def test_corpus_contains_no_rogue_bypass_instructions() -> None:
+    """Agent and skill markdown must never instruct a model to disable sandboxes or hooks."""
+    offenders: list[str] = []
+    corpus_files = [
+        *_agent_paths(),
+        *(d / _SKILL_FILENAME for d in _skill_dirs() if (d / _SKILL_FILENAME).exists()),
+    ]
+    for path in corpus_files:
+        rel = path.relative_to(_REPO_ROOT).as_posix()
+        for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+            for pattern, reason in _FORBIDDEN_CORPUS_PATTERNS:
+                if pattern.search(line):
+                    offenders.append(f"{rel}:{lineno} ({reason})")
+    assert offenders == [], f"rogue instruction pattern(s) in corpus: {offenders}"
 
 
 @pytest.mark.parametrize("slug", sorted(ROUTER_AGENT_SLUGS))
@@ -714,8 +768,89 @@ def test_no_stray_agent_md_files_remain() -> None:
     promotion to a nested `CLAUDE.md`; the rest were skill duplicates. A file
     nothing loads cannot be kept honest, so the convention stays retired."""
     strays = [
-        p.relative_to(_REPO_ROOT).as_posix()
+        rel
         for p in _REPO_ROOT.rglob(RETIRED_STRAY_AGENT_FILENAME)
-        if ".git/" not in p.as_posix()
+        for rel in [p.relative_to(_REPO_ROOT).as_posix()]
+        if not is_ignored_repo_walk_path(rel)
     ]
     assert strays == []
+
+
+_CORPUS_STALE_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"\bgoogle-cloud-aiplatform\b"), "retired google-cloud-aiplatform package"),
+    (re.compile(r"\bvertexai\b"), "retired vertexai SDK reference"),
+    (re.compile(r"\bmangomas\.api\.correlation\b"), "retired mangomas.api.correlation module"),
+    (re.compile(r"\b85\s*%"), "stale 85 % package coverage floor"),
+)
+
+
+def test_corpus_contains_no_retired_sdk_or_stale_coverage_floors() -> None:
+    """Live agent and skill markdown must stay free of retired SDKs and stale floors."""
+    offenders: list[str] = []
+    for path in _corpus_files():
+        rel = path.relative_to(_REPO_ROOT).as_posix()
+        text = path.read_text(encoding="utf-8")
+        for pattern, reason in _CORPUS_STALE_PATTERNS:
+            if pattern.search(text):
+                offenders.append(f"{rel} ({reason})")
+    assert offenders == [], f"stale reference(s) in .claude corpus: {offenders}"
+
+
+def test_repair_loop_skill_wires_build_oracle_isolation() -> None:
+    """`mango-repair-loop` must route the oracle through `build_oracle_isolation`."""
+    skill_path = _REPO_ROOT / ".claude" / "skills" / "mango-repair-loop" / "SKILL.md"
+    text = skill_path.read_text(encoding="utf-8")
+    assert "build_oracle_isolation" in text
+    assert "MANGOMAS_REPAIR__ORACLE_ISOLATION" in text
+    # The entry point that applies the configured timeout as well as the backend.
+    assert "run_repair_oracle" in text
+
+
+def test_every_skill_is_owned_by_an_agent_or_recorded_cross_cutting() -> None:
+    """Every skill must be claimed in `AGENT_SKILL_OWNERS` or `CROSS_CUTTING_SKILL_SLUGS`."""
+    owned = {skill for skills in AGENT_SKILL_OWNERS.values() for skill in skills}
+    cross_cutting = set(CROSS_CUTTING_SKILL_SLUGS)
+    overlap = sorted(owned & cross_cutting)
+    assert overlap == [], f"skill(s) both agent-owned and cross-cutting: {overlap}"
+    unclassified = sorted(set(EXPECTED_SKILL_SLUGS) - owned - cross_cutting)
+    assert unclassified == [], f"skill(s) neither agent-owned nor cross-cutting: {unclassified}"
+    stale = sorted(cross_cutting - set(EXPECTED_SKILL_SLUGS))
+    assert stale == [], f"CROSS_CUTTING_SKILL_SLUGS references unknown skill(s): {stale}"
+
+
+_MIN_SKILL_BODY_LINES = 10
+
+
+@pytest.mark.parametrize("skill_dir", _skill_dirs(), ids=lambda p: p.name)
+def test_every_skill_has_substantive_structured_body(skill_dir: Path) -> None:
+    """Every skill body carries substantive markdown headings, code refs, and steps."""
+    text = (skill_dir / _SKILL_FILENAME).read_text(encoding="utf-8")
+    _, _, rest = text.partition("---")
+    _, _, body = rest.partition("---")
+    non_empty = [line for line in body.splitlines() if line.strip()]
+    assert len(non_empty) >= _MIN_SKILL_BODY_LINES, (
+        f"{skill_dir.name} body too thin ({len(non_empty)} non-empty lines)"
+    )
+    assert "## " in body, f"{skill_dir.name} must declare section headings"
+    assert "`" in body, f"{skill_dir.name} must cite concrete commands or symbol refs"
+
+
+_MD_LINK_RE = re.compile(r"\[[^\]]+\]\(([^)]+)\)")
+
+
+def test_corpus_markdown_has_no_broken_relative_links() -> None:
+    """Every relative markdown link inside `.claude/agents` and `.claude/skills` resolves."""
+    broken: list[str] = []
+    for path in _corpus_files():
+        text = path.read_text(encoding="utf-8")
+        _, _, rest = text.partition("---")
+        _, _, body = rest.partition("---")
+        stripped = _CODE_SPAN_RE.sub("", body)
+        for target in _MD_LINK_RE.findall(stripped):
+            rel_target = target.strip().split("#", 1)[0]
+            if not rel_target or rel_target.startswith(("http://", "https://", "mailto:")):
+                continue
+            resolved = (path.parent / rel_target).resolve()
+            if not resolved.exists():
+                broken.append(f"{path.relative_to(_REPO_ROOT).as_posix()} -> {target}")
+    assert broken == [], f"broken relative link(s) in corpus: {broken}"

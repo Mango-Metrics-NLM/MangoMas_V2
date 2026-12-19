@@ -9,19 +9,8 @@ Versioning: [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
-### Fixed — wiring: readiness budget, contracts refusal at build time (spec-0031 S4/S12; P0-C1)
+### Fixed — wiring: contracts refusal at build time (spec-0031 S12; P0-C1)
 
-- `/readyz` now honours `MANGOMAS_API__READY_TIMEOUT_SECONDS`: `check_ready`
-  takes `timeout_seconds` and bounds **each** probe (LLM ping, DB
-  `list_turns`) with `asyncio.wait_for`, reporting a hung dependency as
-  `error` / `timed out after Ns` instead of holding an unauthenticated probe
-  open for the dependency's own timeout (60 s for the LLM client). `create_app`
-  stores the budget on `app.state.ready_timeout_seconds` and the route passes
-  it — `health.py` never calls `get_settings()` (the spec-0031 wiring note).
-  Direct callers that pass nothing keep the unbounded contract. `FakeLLM`
-  gains `ping_delay_seconds`. Tests: `test_readiness_probe_honours_the_timeout_budget`
-  (mutation: drop the `wait_for` → red), `test_readyz_route_passes_the_configured_budget`,
-  `test_readiness_probe_without_a_budget_stays_unbounded`, `test_default_budget_reaches_app_state`.
 - `MANGOMAS_SIGNAL__ENABLED=true` without the `mango-integration-contracts`
   sibling package is now a `ConfigError` at `build_orchestrator` naming the
   install (`cognitive/_contracts.py::require_contracts`, called from
@@ -51,6 +40,794 @@ Versioning: [Semantic Versioning](https://semver.org/).
   set) are recorded in `ENV_EXAMPLE_INTENTIONAL_OVERRIDES`, each required to
   name a real field whose line really differs. Mutation: the old
   `READY_TIMEOUT_SECONDS=5.0` line → red.
+
+### Changed — Loop specs refined after review (spec-0052..0055)
+
+- Docs only; no code, test, CI or configuration change. Five gaps found in
+  review of the Draft loop specs are closed in the requirements: spec-0052
+  gains R12 (verifier integrity: code under test must not be able to alter
+  the files a verdict is computed from, including untracked verdict artifacts
+  such as `.coverage`), widens R5 so a proposal branch may
+  not add any trusted-base tool-configuration or startup-hook file, and makes
+  a scope-check pass valid only for the `LOOP_ENABLED` / `LOOP_STAGE` values
+  it was computed under (R6); spec-0053 R5 and spec-0054 R4 limit red-first
+  to proposals that add a contract directory, so an activation-only proposal
+  must pass instead; spec-0055 R5–R7 count only PRs whose 14-day
+  escaped-defect window has closed and report the rest as pending.
+
+### Changed — A2A go / no-go recorded: no-go (spec-0037 / ADR-0037)
+
+- Docs only; no code, test, CI or configuration change. spec-0037's
+  "Go / no-go gate" records the outcome (no-go, 2026-12-07): neither gate
+  condition holds and both earlier deferrals stand, since milestone C4 has
+  not run. The spec stays Draft and ADR-0037 stays Proposed, its status line
+  dated. Decision D-4 of the Studio two-plane delivery plan is Settled:
+  Studio v1 keeps the bespoke SSE.
+
+### Added — Governed self-improvement loop: decision records (ADR-0042 / spec-0052..0055)
+
+- Docs only; no code, test, CI or configuration change. A deep dive checks a
+  proposal to let MangoMas improve its own repository in a loop against the
+  code and the 2025–26 literature, and records the resulting design.
+  ADR-0042 (Proposed): agents propose, code from the base branch verifies, the
+  maintainer promotes. Draft specs: 0052 (trusted base and base-anchored scope
+  check), 0053 (machine-readable backlog), 0054 (architecture-proposal
+  pipeline, the propose stage) and 0055 (evidence ledger and false-accept
+  rate). References: `docs/analysis/20261123-self-improvement-loop-deep-dive.md`,
+  `docs/plans/20261123T000000Z-governed-self-improvement-loop-plan.md`,
+  `docs/adr/0042-governed-self-improvement-loop.md`. Locked in by
+  `tests/tooling/test_decision_record_numbering.py` (record numbering) and
+  `tests/tooling/test_doc_links.py` (links in `NEXT_STEPS.md` and
+  `specs/README.md`).
+
+## [0.5.1] — 2026-11-21
+
+### Fixed — Origin-delta AQA hardening, NumPy scalar safety & boolean edge cases (`2026-11-20`)
+
+- Import-order / lazy-import lint parity (`D-1`, `scripts/_logging.py`, `tests/harness/test_isolation.py`): parenthesized multi-line lazy import with `# noqa: PLC0415` and hoisted `reject_candidate_python_startup_hooks` to fix `ruff I001`.
+- Fail-closed gate thresholds & NumPy scalar handling (`D-2`, `src/mangomas/eval/gate.py`): normalized every threshold and metric (`min_mean_score`, `min_pass_rate`, `min_pass_pow_k`, `max_mean_cost_usd`, `max_mean_score_drop`, `max_pass_rate_drop`, `pass_rate`, and deltas) via shared `finite_number` (`_normalize_threshold`) with warning logs so `NaN`/`±Inf`/`bool`/`np.bool_` fail closed while finite `numbers.Real` / NumPy scalars pass accurately.
+- Eval runner & strict JSON serializer parity (`D-3`, `src/mangomas/eval/{runner.py,_serialize.py}`): reused `finite_number` in `_row_cost_usd` (fixes silent drop of `np.float32`/`np.int64` row costs), rejected boolean `parallelism`/`trials` in `EvalRunner.__init__`, and normalized dataclasses, `Mapping` (`MappingProxyType`), NumPy reals/integrals/bools in `_serialize._finite_only`.
+- LLM judge & repair sandbox boolean/overflow guards (`D-4`, `D-5`, `src/mangomas/eval/scorers/llm_judge.py`, `src/mangomas/harness/repair_sandbox.py`): rejected boolean JSON scores and `OverflowError` int payloads (`10**400`) in `LLMJudgeScorer.score` with structured debug logs, and validated `run_oracle_and_promote(..., timeout_seconds=...)` via `finite_number` with warning logs.
+- Deploy registry boolean schema guard (`D-6`, `scripts/_deploy_registry.py`): rejected `schema_version: true` (`isinstance(version, bool)`) in `parse_registry`.
+- PR #156 review hardening (`2026-11-21`): preserved exact `numbers.Real` / `Fraction` operands in `eval/gate.py` (`finite_real` / `to_exact_fraction` in `utils/json_path.py`), validated gate threshold ranges (`[0.0, 1.0]` / `>= 0.0`) up front even when an uncalibrated judge or empty dataset is present, validated regression deltas before unary negation, propagated overflowing reported `cost_usd` (`10**400` -> `±inf`) via `coerce_real_preserving_overflow` in `eval/runner.py`, normalized values at the `SqliteResultsSink` boundary via `serialize_json` / `finite_scalar`, restored full PEP 562 backwards-compatible attribute lookup on `scripts/deploy_environment.py` and `scripts/verify_gcp_prerequisites.py` with `\A...\Z` anchors across deploy regexes, scrubbed `MANGOMAS_LLM__BASE_URL` before `uvicorn-log` artifact upload in `.github/workflows/eval-gate.yml`, and wired a dedicated `numpy-regression` CI job (`RUN_NUMPY=1` / `make numpy-regression`).
+
+### Changed — Script decomposition, reusable skills & enterprise governance parity
+
+- God-file decompositions behind permanent backwards-compatible facades (`scripts/verify_gcp_prerequisites.py` → `scripts/_gcp_preflight_plan.py` + `scripts/_gcp_preflight_probes.py` + `scripts/_gcp_postgres_probe.py`; `scripts/deploy_environment.py` → `scripts/_deploy_registry.py` + `scripts/_deploy_render.py`) with facade symbol-identity guards in `tests/test_scripts_shared_helpers.py`.
+- Added reusable skills `.claude/skills/mango-soft-deploy/SKILL.md` and `.claude/skills/mango-supply-chain/SKILL.md` (owned by `mango-ci-dev`), enriched `.claude/skills/mango-workflow-generator/SKILL.md` with concrete workflow schema/CLI/HTTP/env references, wired the corpus into `CLAUDE.md`, `.claude/agents/mango-ci-dev.md`, `docs/tooling/claude-code-ecosystem.md`, and `tests/constants/corpus.py`, and strengthened `tests/tooling/test_corpus_contract.py` with `CROSS_CUTTING_SKILL_SLUGS` partition coverage, substantive body checks, and corpus relative-link verification.
+- Updated `.dockerignore` (`.gitleaksignore` + extracted/dev `scripts/*.py` helpers), `.gitleaks.toml` (`.mypy_cache/`, `trivy`, `trivy.exe`, `sbom.cdx.json` allowlist paired with `tests/deploy/test_gitleaks_config.py`), `.github/workflows/{deploy,eval-gate}.yml` (`/ready`), C1/C4/`cloud-providers` architecture docs, `README.md`, `AGENTS.md`, `docs/testing/regression.md`, `NEXT_STEPS.md`, `scripts/guard_probe_manifest.json` (`MUT-SBX-07` + `MUT-AQA-20261120-01..05`), `tests/harness/test_guard_probe.py` (`76` -> `81`), and `docs/testing/rca-20261120.md`.
+
+### Fixed — Cloud Run probe paths prefer non-`z` routes (known-issues)
+
+- `deploy/service.yaml` liveness/readiness and Dockerfile `HEALTHCHECK` now
+  use `/health` + `/ready`; CI smoke matches. `/healthz` + `/readyz` remain
+  FastAPI aliases. Canonical order in `api/health.py` is non-`z` first.
+  Smoke contract also pins WIF SA impersonation + `--audiences`. `.gitleaks.toml`
+  allowlists local `uv.lock` / `.uv/` (D-6 parity). Regression:
+  `tests/regression/test_aqa_20261120_soft_deploy.py`.
+  References: [Cloud Run known-issues — reserved URL paths](https://cloud.google.com/run/docs/known-issues).
+
+## [0.5.0] — 2026-11-20
+
+### Fixed — Soft-deploy smoke path on public Cloud Run edge
+
+- External CI smoke probes `/health` (not `/healthz`): Google's public
+  `*.run.app` front end returns a generic HTML 404 for the exact path
+  `/healthz` while `/health` (same FastAPI handler) succeeds
+  (`.github/workflows/deploy.yml`).
+
+### Fixed — Post-cutover origin-delta AQA, main-parity hardening & documentation sync (`spec-0051`)
+
+- Container image smoke alignment (`D-1`, `Makefile`, `tests/constants/deploy.py`, `deploy/README.md`): updated `IMAGE_SMOKE_IMPORTS`, `PROVIDER_REQUIREMENTS["vertex"].smoke_module`, and the provider contract table from retired `vertexai` to `google.genai` to match the `PR #135` runtime SDK migration, and extended `Makefile clean` to cover `gitleaks.exe`, `gitleaks.zip`, `trivy.exe`, `trivy.zip`, and `rendered-service.yaml`.
+- Bounded readiness probe & finite/NumPy scalar hardening (`D-2`, `D-5`, `src/mangomas/config/api.py`, `src/mangomas/api/{health.py,app.py,routes/system.py}`): constrained `APISettings.ready_timeout_seconds` (`Field(..., gt=0.0, allow_inf_nan=False)`), added reusable `_normalize_ready_timeout` (`finite_number`, rejecting `bool`, strings, `<= 0`, `NaN`, `inf`, while accepting NumPy/`numbers.Real` scalars) + `_run_bounded_probe` with structured `readiness_probe_*` / `readiness_report` logging so hung LLM `ping()` or DB `list_turns(limit=1)` checks fail closed (`503`) within `MANGOMAS_API__READY_TIMEOUT_SECONDS` while keeping direct `check_ready(orch)` unbounded by default.
+- Eval artifact directory defaults & finite gating bounds (`D-3`, `D-5`, `src/mangomas/eval/{sink.py,__init__.py,sinks/{json_file,sqlite_results}.py}`, `src/mangomas/cli/commands/{_eval_config.py,eval.py}`): introduced shared immutable `DEFAULT_SINK_ARTIFACTS` and sink name/option constants in `mangomas.eval.sink`, wired `EvalSettings.output_dir` into `_build_sinks` as the CLI default directory (`report.json` / `results.db`) preserving `--output-json > sink_options > output_dir` precedence and strict `ConfigError`, and unified `_resolve_gating` unit-range checks through `finite_number` (rejecting `bool`/`NaN`/`inf` while accepting `numbers.Real` / NumPy scalars).
+- Ignore/secret/build-context parity & shared repo-walk filter (`D-6`, `.gitignore`, `.dockerignore`, `.gitleaks.toml`, `tests/tooling/_corpus.py`): ignored secondary virtualenvs (`venv/`, `.venv-*/`, `.venv-[^/]+/`) and local `uv` artifacts (`uv.lock`, `.uv/`) across git, Docker build context, and gitleaks dir scans; extracted reusable `is_ignored_repo_walk_path` across `tests/tooling/{test_directory_claude_md,test_corpus_contract}.py` and `tests/test_agents_md_contract.py`.
+- Architecture, README, agent/skill corpus & deterministic contract tests (`D-4`, `D-7`): synced `README.md`, `AGENTS.md`, `CLAUDE.md`, `.claude/agents/mango-{api-impl,llm-adapter,storage-adapter,rag}-dev.md`, `.claude/skills/mango-{eval,rag}/SKILL.md`, `docs/adapters/vertex.md`, `docs/architecture/{c1-context,c2-container,c3-component,c4-code,cloud-providers,observability}.md`, `docs/eval/harness.md`, and `NEXT_STEPS.md`; added deterministic regression/contract guards (`tests/regression/test_aqa_20261115_defects.py`), `MUT-AQA-1115-01..04` in `scripts/guard_probe_manifest.json`, and full evidence in `docs/testing/rca-20261115.md`.
+
+### Changed — ADR-0036 production branch cutover (`dev` → `qa` → `main`) & `eval_harness_bridge` hardening
+
+- Branch reconciliation (`ADR-0036` / `spec-0035`): tagged legacy `origin/main` (`beb01bf`) as `archive/main-legacy`, atomically renamed `feat/initial-release` → `dev`, aligned `qa` and `main` to `490bc23`, and removed `_LEGACY_TRUNK` (`feat/initial-release`) transition shims across `ci.yml`, `codeql.yml`, `scorecard.yml`, `Makefile` (`BASE_REF ?= origin/dev`), `scripts/guard_probe_manifest.json` (`MUT-CI-03`), `tests/deploy/test_ci_make_parity.py`, `scripts/check_protected_paths.py`, `CONTRIBUTING.md`, `SECURITY.md`, `specs/0035-environment-branching-and-deploy.md`, and `NEXT_STEPS.md`.
+- Repository hygiene & workflow hardening: updated `README.md` (`visibility: public` note aligned with `codeql.yml`), removed stale root draft `PR_BODY.md`, tightened `scorecard.yml` workflow-level permissions to `contents: read`, and gated `codeql.yml` SARIF upload to skip read-only external fork PRs.
+- Bridge validation parity (PR #20 `e85dd1d` gap): hardened `eval_harness_bridge/src/mango_bridge.py` (`_require_mapping`, `_validated_turn`, `_validated_optional_str`) to reject non-`Mapping` inputs cleanly, treat explicit `None` as absent (preventing `"None"` stringification), validate `agent`, `system`, `metadata`, and all `question`/`prompt`/`input` fields loudly without coercion (including `bool`/`int` slugs), and emit structured debug logging with unit tests.
+
+### Changed & Fixed — PR #135 follow-up: `google.genai` multi-region migration, `pip-audit`, and security hardening
+
+- Dependency vulnerability audit (`requirements.lock`): regenerated linux lockfile upgrading `opentelemetry-*` (`1.45.1->1.45.2` / `0.66b1->0.66b2`) to resolve `PYSEC`/`GHSA` audit findings while keeping wheel constraints and fixed-point reproducibility green.
+- Vertex AI SDK migration (`src/mangomas/adapters/_genai.py`, `_vertex_errors.py`, `llm/vertex/{_sdk,_client}.py`, `embeddings/vertex.py`): replaced process-global `vertexai.init(...)` singletons with isolated per-instance `google.genai.Client(vertexai=True, ...)` handles, preserved lazy-import test seams and `HTTP` timeout budgets (`HttpOptions.timeout` in ms), translated `google.genai.errors.{APIError,ClientError,ServerError}` HTTP status codes, and wired owned async/sync `aclose()` lifecycle cleanup so `global` chat and regional embeddings (e.g. `us-central1`) coexist in-process.
+- Security & PR #135 review fixes: hardened `mango_contracts.authority` computed-field / custom-serializer scanning (`#1`), `_destructive_bash` attached-argument `-X`/`-W` Python flag parsing (`#2`), `postgres` `__cause__` scrubbing via `raise ... from None` (`#3`, `D-17`), `cost_budget` / `json_field` / `workflow.predicate` / `EmbeddingScorer` finite/overflow fail-closed handling and `normalized` JSON coercion (`#4`–`#6`, `#12`, `#14`), `isolation` startup-hook rejection (`sitecustomize.py`/`usercustomize.py`/`*.pth`) + live `-s` overlay wrapper with HMAC sentinel across `os._exit` (`#7`, `#8`), `_frontmatter_hooks` POSIX shell quoting (`#9`), `guard_probe` module-mode `sys.path` fallback (`#10`), non-dict `llm_judge` CLI rejection (`#11`), `_StderrConsole*Exporter` live-stderr property (`#13`), and `Makefile` `gcp-secrets` `RUN_INTEGRATION=1` gate forwarding.
+
+### Changed — Repository hygiene, helper decomposition & NumPy/logging hardening (spec-0050 follow-up)
+
+- Shared utilities & NumPy scalar safety: extracted `src/mangomas/utils/json_path.py` (`is_bool_scalar`, `finite_number`, `coerce_finite_float`, `strict_json_equals`, `resolve_dotted_path`) and unified finite numeric coercion across `eval/scorers/json_field.py`, `workflow/predicate/_json_field.py`, `eval/_options.py`, `eval/baseline.py`, and `eval/scorers/cost_budget.py` with `numbers.Real` and `OverflowError` handling.
+- Decomposition & `Makefile` parity: declared `eval-selfcheck`, `eval-selfcheck-baseline`, `eval-lanes`, and `eval-lanes-baseline` in `Makefile` `.PHONY` with regression assertion in `tests/deploy/test_ci_make_parity.py`; extracted `scripts/_logging.py`, `scripts/_frontmatter_hooks.py`, `scripts/_gcp_postgres_probe.py`, `adapters/storage/postgres.py::_insert_turn_row`, and `eval/runner.py` report/context helpers while retaining backwards-compatible module facades; synced `scripts/guard_probe_manifest.json` (`MUT-SBX-03`, `MUT-AQA-1112-04B`).
+- Runtime validation & observability: hardened `SentenceTransformersEmbeddingClient._encode` (empty batch, `.tolist()`, vector count mismatch, malformed/non-finite vector errors), added `mango_bridge` positive-integer validation for `MANGO_MAX_STEPS` and `inputs["max_steps"]`, added structured debug/warning logging across `harness/tool_policy.py`, `eval/provenance.py`, `eval/judge_calibration.py`, and `cli/commands/eval.py`, and added regression suites (`tests/test_utils_json_path.py` plus extended script-logging, tool-policy, ST-embedding, and bridge tests).
+
+### Fixed — Origin-delta AQA & harness/eval/contracts hardening (spec-0050)
+
+- Config & RAG: reject `MANGOMAS_EVAL__PARALLELISM < 1` at `Settings` validation and in CLI `--parallel` with resource cleanup on init failure (`D-1`); forward `cfg.vector.max_top_k` to `Retriever` in `mangomas rag query` (`D-2`).
+- Eval scoring, baseline & CLI: guard non-finite norms/components in `EmbeddingScorer` and finite numeric fields in `json_field` / `workflow.predicate` / `tool_policy` (`D-3`, `D-4`); replace `or {}` truthiness fallbacks with explicit `None` checks across composite/dataset/CLI eval config and `eval_harness_bridge` plus validate `MANGO_AGENT` / `MANGO_TIMEOUT` (`D-5`); fix `merge_gate_results` `judge_note` propagation and finite/mapping validation in `load_baseline` (`D-6`).
+- Contracts & isolation sandbox: extend `mango_contracts.authority` nested cognitive-key checks across Pydantic `BaseModel`, `model_extra`, dataclasses, and collections (`D-7`); reject empty oracle `argv` and isolate `none` backend `PYTHONPATH` to the staging workspace (`D-8`); parse `parsed.port` safely and compare protected promotion targets case-insensitively (`D-9`); validate Docker host mount paths / `--` delimiter, WSL drive paths, and `RepairSettings` option tokens (`D-10`).
+- Governance scripts, telemetry & config facade: normalize paths across Windows separators, case, and traversal in `lint_agent_frontmatter.py` and detect `python -m [scripts.]guard_probe --manifest` in `_destructive_bash.py` (`D-11`); check `(repo_root, cwd)` without premature short-circuiting in `_canonical_protected_path` so nested or parent working directories cannot bypass canonical protected-path matching (`D-16`); update `DEFAULT_VERTEX_TEST_MODEL` and `docs/testing/vertex-e2e.md` to `gemini-2.5-flash` (`D-12`); fix `GCPSecretManagerProvider` client import to `google.cloud.secretmanager.SecretManagerServiceClient` (`D-13`); replace bare `logging.StreamHandler()` in `telemetry/tracing.py` with `_LiveStderrHandler` so console OTel handlers track live `sys.stderr` across closed CLI capture redirects (`D-14`); re-export `validate_cli_token` on the `mangomas.config` facade and `__all__` (`D-15`).
+- Compatibility note (`D-17`): `PostgresRepository` now populates `PersistenceError.detail` with `type(exc).__name__` instead of truncated raw driver text (`truncated_exc_detail(exc)`) and suppresses `__cause__` (`raise ... from None`) so `asyncpg` driver messages never leak into HTTP error envelopes, CLI stderr, or OTel span exceptions.
+
+### Added — GCP local-CLI demonstration and read-only pre-flight (spec-0049)
+
+- `scripts/verify_gcp_prerequisites.py` + `make gcp-preflight`: five read-only
+  checks (ADC refresh, project resolution, **billing enabled and billing
+  account open**, required APIs derived from the configured providers,
+  Postgres endpoint from `MANGOMAS_DB__URL`). Defaults come from `Settings`;
+  `google-auth` is optional and injected, so the suite runs under `[dev]` only
+  (`tests/test_preflight_verification.py`, 100% statement and branch coverage).
+  Operator-only: not in `gate` or CI.
+- `.env.gcp-demo`: tracked template (`!.env.gcp-demo` in `.gitignore`)
+  switching every backend to its GCP provider, with eval cost guards
+  (`PARALLELISM=1`, `MAX_MEAN_COST_USD`). Its names *and values* are validated
+  against `Settings` (`tests/deploy/test_env_example_contract.py`).
+- `docs/runbooks/gcp-local-demo.md`: five-minute quickstart, five journeys
+  (PowerShell + Bash), troubleshooting matrix including the closed-billing
+  `PERMISSION_DENIED` case.
+- Offline contract suites: `tests/test_telemetry_gcp_contract.py` (Cloud
+  Logging JSON schema, W3C propagation; exporter cases gated by `gcp_trace`),
+  `tests/deploy/test_manifest_render_contract.py`,
+  `tests/agents/test_vertex_tool_agent.py`,
+  `tests/eval/test_eval_gate_falsifiability.py`,
+  `tests/postgres/test_postgres_history_contract.py` (`RUN_POSTGRES`),
+  `tests/rag/test_vertex_dimension_isolation.py` (nightly
+  `embeddings-local` lane).
+- `mango-gcp-demo` skill (owned by `mango-ci-dev`); `make gcp-trace` now also
+  collects the GCP telemetry contract.
+- Review follow-ups (Copilot + CodeQL on #130, plus two SDLC / narrow-critic audit passes):
+  - **CodeQL `py/clear-text-logging-sensitive-data` (alert 66) & exception hygiene:** DEBUG
+    logging records only static probe labels (`probe=cb_project status=200`), never request
+    URLs or derived API names, and every exception message / JSON detail is sanitized to
+    `type(exc).__name__` so raw transport errors (proxy URLs, credential paths, DSNs) never leak.
+  - **`MANGOMAS_DB__URL` parsing follows RFC 3986 *and* asyncpg.** The authority ends at the first `/`, `?` or
+    `#`. Ambiguous shapes fail with percent-encoding guidance without echoing the URL or sending
+    mistyped passwords to DNS:
+    - an authority with more than one `@` (asyncpg splits at the first);
+    - an `@` after the host part;
+    - an unbracketed multi-colon authority without `@host` (`postgresql://user:pass:5432/db`);
+    - an all-digit host.
+
+    An `@` in the query no longer redirects the probe. Shapes asyncpg resolves differently
+    from one TCP probe are refused as "not probed": multi-host lists, percent-encoded hosts,
+    and `?host=`/`?port=`/`?service=` overrides. Bracketed IPv6 literals (`[::1]:5432`) are
+    validated via `ipaddress.IPv6Address`; unbracketed IPv6, stray brackets, and non-ASCII-digit
+    ports fail closed. Only `postgresql://` and `postgres://` are accepted, and a URL with no
+    `user@` part withholds its host and port from the report (`postgresql://user:12345/db`).
+  - **Session & timeout lifecycle.** `--timeout` flows into `auth.default(request=...)`,
+    `creds.refresh(...)`, `AuthorizedSession(refresh_timeout=...)`, and per-GET `timeout=`, and
+    `run_checks` closes `AuthorizedSession` in a `finally:` block. Regex validators anchor with
+    `\A...\Z` (rejecting trailing newlines), and `check_billing` validates project IDs directly.
+  - **APIs follow the runtime's projects.**
+    - `required_apis` includes Vertex `MANGOMAS_LLM_PROFILES__*` profiles, cross-project
+      `projects/<id>/secrets/...` references (`llm.secret_ref`, `llm_profiles[*].secret_ref`,
+      and `auth.secret_ref` when `auth.enabled`), `cloudtrace.googleapis.com` when
+      `MANGOMAS_HARNESS__ENABLED=true` (`METRICS_EXPORTER=gcp`), and `monitoring.googleapis.com`
+      when `MANGOMAS_TELEMETRY__METRICS_ENABLED=true` (`EXPORTER=gcp`).
+    - Every provider is probed in the project its client targets: its own `*_PROJECT_ID`,
+      else the profile's inherited LLM project, else `google.auth.default()`'s project
+      (`GOOGLE_CLOUD_PROJECT`, `GCLOUD_PROJECT`, then ADC). `--project` isn't read at runtime,
+      so it doesn't move project-less clients.
+    - `billing` checks each targeted project; `gcp_project` fails on GCP secrets without
+      `MANGOMAS_SECRETS__PROJECT_ID`, as the app does.
+    - New: `api_requirements`, `api_plan`, `check_required_apis_by_project`,
+      `check_billing_projects` and `configuration_problems`.
+  - **Docs & contract suites.**
+    - All six JSON / JSONL blocks in `docs/runbooks/gcp-local-demo.md` (`ExecutionPlan`,
+      `ReviewResult`, `WorkflowGraph`, `RetrievalTool` call, persisted `turns` row, and Cloud
+      Logging JSONL stream) plus all repo-relative file paths across the runbook, plan, skill,
+      and `specs/0049-gcp-integration-demonstration.md` are validated by
+      `tests/tooling/test_gcp_demo_docs_contract.py`.
+    - §6 clarifies `_vertex_factory`'s service-account JSON contract on `MANGOMAS_LLM__SECRET_REF`
+      versus `lmstudio` / `MANGOMAS_AUTH__SECRET_REF`, `NotFound -> None` under strict mode, and
+      the exact `Configuration error:` CLI stderr prefix.
+    - No doc prints any part of an OAuth token or Secret Manager payload, and `.env.gcp-demo`
+      documents `MAX_MEAN_COST_USD`'s post-run semantics.
+
+### Changed — dev toolchain bumped in lockstep; Dependabot stops raising mirrored hook floors
+
+- `ruff` 0.16.6 → 0.17.3 and `mypy` 2.3.0 → 2.4.1 in `pyproject.toml`'s dev
+  extra **and** `.pre-commit-config.yaml` in one commit, which is what
+  `tests/tooling/test_toolchain_pin_parity.py` requires and what Dependabot
+  PRs #113 / #116 could not do from one ecosystem each. `coverage` 7.16.0 →
+  7.17.1 (#117) rides along: its only failure was the protected-path gate,
+  which a Dependabot commit cannot satisfy because it carries no
+  `BREAKING-CHANGE` trailer. ruff 0.17.3 reports nothing new over the full lint
+  surface; mypy 2.4.1 is clean at the repo's `python_version = "3.11"` — and,
+  unlike 2.3.0, no longer aborts on numpy ≥ 2.3 stubs (PEP 695 `type`
+  statements) when an extra such as `[rag]` installs numpy, so `make typecheck`
+  works in a full dev environment again.
+- `.github/dependabot.yml`: the pre-commit ecosystem ignores the mypy hook's
+  `additional_dependencies` (hook-scoped wildcard plus each package name). They
+  mirror pyproject's runtime ranges by contract, so a Dependabot PR raising them
+  alone (#112) can only fail the parity test. The hook revs still update
+  (`tests/deploy/test_workflow_hardening.py::test_dependabot_never_bumps_hook_dependencies_that_mirror_pyproject`,
+  `::test_dependabot_still_updates_the_hook_revs_themselves`).
+
+### Added — judge calibration record: `llm_judge` reported, not gated, until calibrated (spec-0047 / reliability plan C2)
+
+- `MANGOMAS_EVAL__JUDGE_CALIBRATION_PATH` + `JUDGE_CALIBRATION_MAX_AGE_DAYS` /
+  `JUDGE_MIN_KAPPA` / `JUDGE_MIN_RHO` / `JUDGE_MIN_SAMPLE_SIZE`: a JSON record
+  (judge model, date, n, Cohen's κ, Spearman ρ, self-preference) is loaded and
+  assessed by `eval/judge_calibration.py`; the first failing rule is the reason.
+  `LLMJudgeScorer.judge_status` is never None (a bare judge is uncalibrated),
+  `CompositeScorer` forwards a judge child's status, and the runner stamps it
+  on `EvalReport.judge` (`tests/eval/test_judge_calibration.py`,
+  `test_llm_judge.py`, `test_composite.py`).
+- Gate: an uncalibrated judge's score thresholds (`min_mean_score`,
+  `min_pass_rate`, `min_pass_pow_k`) and judge-derived regression deltas are
+  replaced by one informational note; `GateResult.judge_excluded` /
+  `judge_note` are additive and the note keeps the self-preference claim
+  (`tests/eval/test_gate.py::test_uncalibrated_judge_scores_are_reported_but_not_gated`).
+  `fail_on_error` and the cost threshold still apply.
+- Console prints `judge=…` for judge runs and now prints informational notes on
+  a **passing** verdict (`gate=PASS (note: …)`) — the cost-unavailable note was
+  silent before; `sqlite_results` gains `judge_json`; the CLI seeds the judge's
+  options from settings (`_seed_judge_options`; `tests/eval/test_cli_eval.py`).
+- Judge prompt controls (spec-0048): `llm_judge` options `rubric`,
+  `include_input` (row input incl. system prompt) and `judge_profile` /
+  `MANGOMAS_EVAL__JUDGE_PROFILE` (grade through a named LLM profile, logged at
+  INFO instead of the self-grading WARNING); a reply wrapped in prose or a fence
+  is recovered and the row records `parse`. The calibration record pins the
+  judge prompt by `prompt_sha256` and the judging model follows the profile, so
+  a record never vouches for a prompt or model it did not measure
+  (`tests/eval/test_judge_calibration.py::test_a_record_for_another_prompt_does_not_calibrate`).
+  `LLM_PROFILES_EXTRAS_KEY` now lives in `config/llm.py` (re-exported where it was).
+- Review follow-ups (Copilot on #126): the judge is stamped on a report only
+  when it graded a row, and refusal (`expected_error`) rows keep their score
+  thresholds under an uncalibrated judge; regression exclusion follows the
+  configured criteria rather than whether deltas failed, while a regressed
+  refusal row still fails; an explicit `-s composite` judge child is seeded
+  with the calibration settings; a status names the active judge model, not the
+  record's (`tests/eval/test_gate.py::test_refusal_rows_keep_their_thresholds_under_an_uncalibrated_judge`).
+
+### Added — pass^k trials as the reliability metric of record (spec-0046 / reliability plan C1)
+
+- `MANGOMAS_EVAL__TRIALS` / `--trials` (`-k`): every row runs `k` times and
+  `collapse_trials` folds the attempts into one row that passes only when all
+  `k` passed (mean score, summed duration, first error, mean cost, attempt
+  details under `metadata.trials`); `EvalReport` gains `trials`, `pass_pow_k`
+  (= pass rate under trials) and `trial_pass_rate` (the pass@1 estimate).
+  `k=1` is byte-identical to before
+  (`tests/eval/test_runner_trials.py::test_pass_pow_k_falls_when_one_trial_of_k_fails`,
+  `::test_single_trial_is_the_attempt_itself`).
+- `MANGOMAS_EVAL__MIN_PASS_POW_K` / `--min-pass-pow-k`: reliability threshold
+  on the quality gate, composed through `merge_gate_results`; **fails closed**
+  when the run used `trials < 2` instead of skipping
+  (`tests/eval/test_gate.py::test_gate_min_pass_pow_k_fails_closed_on_a_single_trial`).
+  Console prints `trials=… pass_pow_k=…` for `k > 1`; `sqlite_results` adds
+  `trials` / `pass_pow_k` columns in place; baselines load the new fields with
+  defaults.
+
+### Added — Measured evaluation: structured scoring, provenance, agent lanes (spec-0045 PR-B / ADR-0041)
+
+- `Target.run -> TargetOutcome` (`eval/target.py`): response metadata reaches
+  the scorer (`ScorerContext.response_metadata`, `messages`) and the row
+  (`EvalRowResult.response_metadata`, `correlation_id`); `str`-returning
+  third-party targets are shimmed with a WARNING; `MANGOMAS_EVAL__SCHEMA_VERSION`
+  default 1 → 2 (`tests/eval/test_target_outcome.py`).
+- Measured token usage (`utils/llm_usage.py`): the LM Studio adapter reports
+  every completion into the caller's `usage_scope`; eval targets open one
+  around the dispatch and close it before scoring; `cost_budget` gains a
+  `measured_tokens` tier that requires a counted call *and* a positive token
+  count, so a silent provider never reads as free
+  (`tests/eval/test_cost_measurement_basis.py`, `test_usage_capture.py`,
+  `tests/lmstudio/test_usage_emitted.py` under `RUN_LMSTUDIO=1`).
+- `ToolAgent` records `metadata.tool_calls` under
+  `MANGOMAS_AGENTS__<NAME>__TOOL_TRACE_ARGUMENTS` (`none` \| `keys` \| `full`,
+  default `keys` = names + `sha256:` digests); `MUT-SEC-01` proves a tool
+  argument never persists verbatim
+  (`tests/test_tool_agent.py::test_secret_argument_never_persisted_or_returned`).
+- `DatasetRow.expected_error`: a must-refuse row passes on the named error,
+  fails on an answer without consulting the scorer
+  (`tests/eval/test_expected_error.py`).
+- Scorers `tool_trajectory` (recall / missing / extra / step budget, reported
+  apart), `json_field` (ADR-0034 semantics; mappings-only path; additive
+  `min_length`), `composite` (min / all, children under `metadata.scores`);
+  `-s` repeatable on the CLI; `llm_judge` logs one self-grading WARNING per
+  instance (`tests/eval/test_tool_trajectory.py`, `test_json_field_scorer.py`,
+  `test_composite.py`, `test_cli_eval.py`).
+- `EvalReport.run: RunProvenance` (run id, start, dataset digest, git SHA read
+  from `.git` files, package/schema versions, CLI labels) and `slices`
+  (`MANGOMAS_EVAL__SLICE_KEY`, default `category`); console sink prints an
+  informational Wilson 95 % interval; sqlite sink gains `mean_cost_usd` and
+  `run_json` with in-place migration; `target_options.agent.llm_profile`
+  (NEXT_STEPS A5) (`tests/eval/test_provenance_slices.py`, `test_stats.py`).
+- `evals/`: `selfcheck_echo_v1`, `planner_v1`, `reviewer_v1`,
+  `safety_toolagent_v1` datasets with committed baselines; `make eval-selfcheck`
+  (CLI, echo target) and `make eval-lanes` (`tests/evals/test_dataset_lanes.py`,
+  scripted agents, outgoing-prompt assertions) in `gate` and CI; `MUT-EVAL-01`
+  and `MUT-EVAL-03` in the guard-probe manifest (now 57 entries);
+  `tests/cognitive/test_adversarial_emit.py` pins INV-16 under a planner reply
+  that smuggles every forbidden authority key.
+- Review follow-ups (Copilot on PR #124): `composite` lifts its `cost_budget`
+  child's `cost_usd` / `source` to the row's top level, so `mean_cost_usd` and
+  the `max_mean_cost_usd` gate judge a composite run instead of skipping it as
+  cost-unavailable (`tests/eval/test_composite.py::test_the_cost_gate_judges_a_composite_run`);
+  the CLI's provenance labels follow the client the `agent` target dispatches
+  through — profile, then per-agent `MODEL_OVERRIDE`, then the shared client
+  (`tests/eval/test_cli_eval.py::test_provenance_labels_follow_the_selected_profile`);
+  the planner / reviewer lanes run with `validate_output=True` and each carries
+  a schema-invalid refusal row (`*-07-*`, `expected_error: LLMBadResponse`)
+  that turns the lane red if validation is switched off; the merged lane
+  report rebuilds `run` over the whole dataset and recomputes `slices`.
+
+### Changed — `ToolEffects` docstring states the enforcement that exists (ADR-0039)
+
+- `src/mangomas/core/tools.py`: the enum's docstring said "advisory metadata,
+  not enforcement"; `harness.tool_policy` has refused undeclared and mutating
+  tools since ADR-0039 and `MUT-SBX-02` proves it. Protected path; the commit
+  carries the scoped `BREAKING-CHANGE` trailer.
+
+### Added — Governance mechanisation and supply-chain scanning (spec-0045 PR-A / ADR-0041)
+
+- `scripts/guard_probe_manifest.json`: `MUT-GOV-01..03` mutation-prove the
+  protected-path gate itself at ADR-0030's three named weaknesses — deleting
+  the `protected-paths` CI job, silencing the base-ref fallback warning, and
+  treating a non-path marker token as scoped
+  (`tests/harness/test_guard_probe.py::test_shipped_manifest_snippets_each_occur_once`
+  pins the count at 54; `make guard-probe` proves red → green).
+- `.github/workflows/scorecard.yml`, `.github/workflows/codeql.yml`,
+  `SECURITY.md`; `nightly.yml` uploads the CycloneDX SBOM as an artifact.
+  Both new workflows grant `security-events: write` at job level only
+  (`tests/deploy/test_workflow_hardening.py::test_security_scanning_workflows_declare_minimal_write_permissions`);
+  every third-party action is SHA-pinned and listed in the reviewed set.
+- `deploy.yml` `verify` runs the offline half of CI's `lint` job
+  (`validate-config`, `lint`, `format-check`, `frontmatter`, `typecheck`,
+  `lint-imports`) before the test gate, so a tag or manual dispatch cannot ship
+  a tree CI never linted (`tests/deploy/test_deploy_contract.py::test_deploy_job_is_gated_by_the_verify_job`).
+- `deploy/service.yaml` + `deploy/environments.yaml`: hardened posture as a
+  manifest contract — `MANGOMAS_WORKFLOW__ALLOW_INLINE_DEFINITION=false`
+  (`dev` alone keeps `true`), `MANGOMAS_REPAIR__ORACLE_ISOLATION=required`,
+  non-empty `MANGOMAS_LLM__ALLOWED_MODELS` / `PROVIDER_ALLOWLIST`
+  (`tests/deploy/test_env_profiles_hardened.py`). Library defaults are
+  unchanged (ADR-0033).
+- `.github/PULL_REQUEST_TEMPLATE.md` gains a "Protected paths" section: the
+  scoped trailer form, merge-commit rule, and why a bare `BREAKING-CHANGE:
+  none` is an *unscoped* blanket approval (`tests/tooling/test_pr_template.py`).
+
+### Changed — Stale "Enforced by" prose made true (ADR-0033)
+
+- `AGENTS.md` File Ownership footnote now names the CI gate
+  (`scripts/check_protected_paths.py`) as the enforcement and the PreToolUse
+  hook as advisory; `ci.yml` comments say the 98 % floor and no longer count
+  probe entries; `docs/eval/harness.md` describes `EmbeddingScorer`'s real
+  provider resolution; `docs/tooling/claude-code-ecosystem.md` lists
+  `claude-mem` as per-contributor only.
+
+### Added — Pluggable repair-loop oracle isolation backends and `MANGOMAS_REPAIR__*` settings (spec-0044 / ADR-0040)
+
+- `src/mangomas/config/repair.py` (`Settings.repair`, `MANGOMAS_REPAIR__*`):
+  `oracle_isolation` (`none` \| `required`), `oracle_backend` (`auto` \|
+  `docker` \| `wsl`), `oracle_image` (`mangomas:oracle`),
+  `oracle_timeout_seconds` (`60.0`), `oracle_memory_limit` (`512m`),
+  `oracle_pids_limit` (`128`), `oracle_probe_timeout_seconds` (`5.0`),
+  `wsl_distro` (`Ubuntu`), and `wsl_python` (`/usr/bin/python3`).
+- `src/mangomas/harness/isolation/` + `src/mangomas/composition/repair.py`:
+  `@runtime_checkable OracleIsolationBackend` protocol, `isolation_registry`,
+  `NoIsolationBackend` (default, logs `repair_oracle_unisolated` at `WARNING`),
+  `DockerIsolationBackend` (`--network none`, `--read-only`, read-only `/work`
+  staging bind, `--tmpfs /tmp:rw,noexec,nosuid,size=64m`, `--cap-drop ALL`,
+  `--security-opt no-new-privileges`, `--pids-limit`, `--memory`, and
+  container kill-on-timeout), `WslBwrapIsolationBackend` (`wsl -d <distro> --
+  bwrap --unshare-all --die-with-parent`, read-only system binds, `--tmpfs /tmp`,
+  read-only `/work` staging bind, `--clearenv`), and `build_oracle_isolation`,
+  which fails closed with `ConfigError` when `oracle_isolation="required"` and
+  no isolating backend is available.
+- `Makefile`: `ORACLE_IMAGE ?= mangomas:oracle`, `make oracle-image`
+  (`docker build --build-arg MANGOMAS_EXTRAS=dev`),
+  `make oracle-isolation-docker` (`RUN_DOCKER_ISOLATION=1`), and
+  `make oracle-isolation-wsl` (`RUN_WSL_ISOLATION=1`).
+- `scripts/guard_probe_manifest.json`: adds `MUT-ISO-01..05` (51 manifest
+  entries total).
+- PR #121 review follow-ups: `build_oracle_isolation()` with no argument reads
+  `get_settings().repair` (it previously ignored `MANGOMAS_REPAIR__*`); new
+  `run_repair_oracle` applies `ORACLE_TIMEOUT_SECONDS` together with the backend
+  (the setting was previously never consumed); both timeout fields reject
+  `inf`/`NaN`; isolating backends set a sandbox-local `PYTHONPATH`
+  (`/work/src:/work`) instead of dropping it; and a timed-out container is
+  reported killed only after `docker ps` confirms it is gone (bounded retries,
+  `repair_oracle_timeout_kill_failed` otherwise).
+
+### Added — Reproducible `.venv-gpu` bootstrap and Windows TLS inspection runbook (ENV-1)
+
+- `scripts/bootstrap_gpu_env.py` (`make venv-gpu`, `PYTHON_GPU ?= .venv-gpu/Scripts/python.exe`):
+  exports Windows `ROOT` and `CA` X.509 certificates to a deduplicated PEM
+  bundle (`%LOCALAPPDATA%\mangomas\ca-bundle.pem`), wires `SSL_CERT_FILE`,
+  `REQUESTS_CA_BUNDLE`, `PIP_CERT`, and `--use-feature=truststore` into every
+  bootstrap `pip` step, installs `-e ".[dev,embeddings-local,rag]"` and
+  `-e ./mango-integration-contracts`, and installs `torch==2.14.1+cu130` last
+  followed by `pip check` and a CUDA device-count check. Tested at 100 %
+  coverage by `tests/test_bootstrap_gpu_env.py` (added to `SCRIPTS_TESTS`).
+- `docs/tooling/env1-tls-inspection-runbook.md`: documents diagnosis and
+  machine-wide remediation (`SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`,
+  `NODE_EXTRA_CA_CERTS` for Context7/MCP, `CLOUDSDK_CORE_CUSTOM_CA_CERTS_FILE`
+  for `gcloud`) and closes `ENV-1` in `docs/testing/rca-20261106.md`.
+- The exporter keeps only roots Windows trusts for TLS server authentication
+  (PEM cannot carry purpose restrictions), writes no empty bundle, and
+  `--export-ca-only` exits `1` when nothing was exported (PR #120 review).
+
+### Fixed — PR #119 review and CI follow-ups to the harness sandbox (spec-0043)
+
+- `mangomas.harness.repair_sandbox`:
+  - Windows drive paths (`C:\…`, `C:/…`, drive-relative `C:file`) are refused
+    as absolute on every host OS (`PureWindowsPath`), fixing the Linux CI
+    failure where they fell through to the traversal branch.
+  - Reserved DOS device names are refused in every path component
+    (`drafts/NUL`, `src/CON.txt`, `com1 .py`), not only the first.
+  - Promotion refuses any `.git` / `.claude` / `.venv` / `venv` component,
+    including a bare `.git` gitdir-pointer file and nested submodule `.git`.
+  - After the oracle exits 0 the staged path and the promotion target are
+    re-validated (links planted by the oracle are refused), the exact hashed
+    bytes are promoted, and the target is opened with `O_NOFOLLOW` where the
+    OS provides it. Windows junctions are refused on Python 3.12+.
+- `mangomas.harness.tool_policy.validate_tool_arguments`: a schema with
+  `additionalProperties: false` and no `properties` now rejects every argument
+  instead of skipping validation.
+- `PreToolUse` destructive-`Bash` gate: matching moved to the stdlib-only
+  `scripts/_destructive_bash.py`, which tokenizes the command and inspects
+  options position-independently, so reordered flags (`rm build -rf`,
+  `git push origin main --force`, `git reset HEAD --hard`), Git global options
+  (`git -C repo reset --hard`), `+refspec` force-pushes, wrappers, and nested
+  `bash -c` / `pwsh -Command` / `cmd /c` payloads are denied.
+- `tests/test_execution_bypass_inventory.py`: detects `Path.open("a")`
+  (mode-first) and directly imported `rmtree`/`remove`/`system` aliases;
+  allowlists the cognitive JSONL sink append; the mutation test now scans an
+  injected temporary tree instead of asserting an absent site stays absent.
+
+### Added — Enterprise documentation and architecture updates for the harness sandbox (spec-0043)
+
+- `docs/architecture/c3-component.md`: added `tool_policy.py` (Ring 1) and
+  `repair_sandbox.py` (Ring 2) components to the C4 diagram, and updated
+  `lint_agent_frontmatter.py` to note the destructive-`Bash` hard-`deny` branch.
+- `docs/architecture/c4-code.md`: added §6.3 documenting the runtime
+  `ToolEffects` fail-closed policy and repair-loop staging/promotion
+  containment contract.
+- `README.md`: added a "Runtime tool-execution and repair-loop policy"
+  paragraph describing Ring 1 and Ring 2.
+- `NEXT_STEPS.md`: added an "Origin-delta AQA and harness sandbox hardening
+  (2026-11-06)" overlay summarising spec-0042, spec-0043 / ADR-0039, and the
+  peer-review hardening follow-ups.
+
+### Fixed — Peer-review hardening follow-ups to the harness sandbox (spec-0043)
+
+- `mangomas.harness.repair_sandbox`:
+  - Oracle env scrub now strips all `MANGOMAS_` keys except an explicit
+    allowlist, plus any key ending in `_API_KEY` / `_TOKEN` / `_SECRET` /
+    `_PASSWORD` / `_PRIVATE_KEY` (case-insensitive on Windows).
+  - `timeout_seconds` must be positive *and* finite (`math.isfinite`), blocking
+    `NaN` and `inf` from bypassing the timeout bound.
+  - Rejects NTFS alternate data streams (`file.py:stream`), DOS device names
+    (`NUL`, `CON`, `COM1`, `LPT1`), case-insensitive forbidden filenames
+    (`.ENV.production`), and null bytes in staging/promotion paths.
+  - Detects a staged candidate file modified by the oracle subprocess before
+    promotion via SHA-256 pre/post hash.
+  - Adds audit `logger.info` on promotion and `logger.debug` on env scrub.
+  - Renames `validate_promotion_target(allowed_Paths=...)` to
+    `allowed_paths` (PEP 8 `N803`).
+- `mangomas.harness.tool_policy`: argument string-length validation now
+  recurses into nested mappings and lists, and `null` is an explicit
+  JSON-Schema type.
+- `tests/test_execution_bypass_inventory.py`: removed the vacuous duplicate
+  `test_agents_and_core_have_no_unallowlisted_writes`; added a mutation-proof
+  `test_scan_detects_unallowlisted_write_and_spawn`.
+- `.claude/skills/mango-harness/SKILL.md`: scoped the "never `deny`" rule to
+  protected-path advisories (destructive-`Bash` hard-deny is owned by
+  `mango-sandbox` Ring 3).
+- `make guard-probe` replays all 44 entries (39 → 44) with
+  `MUT-SBX-06..10`.
+
+### Added — Harness tool-execution policy, repair-loop sandbox, and destructive-Bash gate (spec-0043 / ADR-0039)
+
+- **Ring 1 — In-product LLM tool policy (`src/mangomas/harness/tool_policy.py`)**:
+  `ToolAgent._dispatch_tool` now enforces `enforce_tool_invocation_policy`,
+  refusing any tool whose `ToolSpec.effects` is not `ToolEffects.READ_ONLY`
+  unless explicitly granted in `ToolAgent(allowed_mutating_tools=...)`, and
+  validating `tool_call.arguments` against `ToolSpec.parameters_schema`
+  (argument count, string length, required keys, `additionalProperties: False`,
+  and JSON-Schema primitive types) before `tool.execute` runs.
+  `tests/test_execution_bypass_inventory.py` now scans `agents`, `core`,
+  `cognitive`, `rag`, `workflow`, and `eval` for `subprocess`, `asyncio`
+  subprocesses, `os.startfile`, `shutil.rmtree`, `Path.unlink`, `ctypes`, and
+  `winreg`.
+- **Ring 2 — Automated LLM coding sandbox (`src/mangomas/harness/repair_sandbox.py`)**:
+  `validate_loopback_llm_url`, `stage_candidate_file`,
+  `validate_promotion_target`, `build_scrubbed_oracle_env`, and
+  `run_oracle_and_promote` enforce loopback-only LLM endpoints, canonical
+  relative staging paths without `..` or symlinks, allowlisted non-protected
+  promotion targets, and timeout-bounded scrubbed oracle execution before a
+  candidate file is promoted.
+- **Ring 3 — Coding-agent & hook harness (`.claude/settings.json`, `scripts/lint_agent_frontmatter.py`)**:
+  `PreToolUse` now emits `permissionDecision: "deny"` on host-destructive
+  `Bash` commands (`rm -rf`/`-fr`, `Remove-Item -Recurse`, `del /s`,
+  `git reset --hard`, `git clean -f`, `git push --force`,
+  `git diff/log/show --output=`, `guard_probe.py --manifest=`) while keeping
+  protected-path mentions on `"ask"`. `EXPECTED_ALLOW_RULES` and
+  `BASH_CAPABLE_AGENT_SLUGS` are pinned by set equality, corpus markdown is
+  scanned against rogue bypass instructions, and `.claude/skills/mango-sandbox/SKILL.md`
+  documents the three rings. `make guard-probe` replays all five guards as
+  `MUT-SBX-01..05` (39 manifest entries).
+
+### Fixed — Origin-delta AQA for #111 + #115 (spec-0042)
+
+- `SQLiteRepository.__init__` (`src/mangomas/adapters/storage/sqlite.py`) and
+  `SqliteResultsSink.__init__` (`src/mangomas/eval/sinks/sqlite_results.py`)
+  now translate `ValueError` from `path_from_sqlite_url` (including #115's
+  `sqlite:///` empty-path rejection and malformed IPv6 netlocs) into
+  `ConfigError` with a truncated detail (`D-1`, `D-2` in
+  `docs/testing/rca-20261106.md`). Previously, setting
+  `MANGOMAS_DB__URL=sqlite:///` or
+  `MANGOMAS_EVAL__SINK_OPTIONS='{"sqlite_results":{"db_path":"sqlite:///"}}'`
+  escaped `build_or_exit` / `_build_sinks` as an unhandled `ValueError`
+  traceback (exit 1) instead of `EXIT_CONFIG_ERROR` (exit 2).
+- `tests/regression/test_aqa_20261106_defects.py` adds 17 hermetic regression
+  guards (16 red on the pre-fix tree, 17 green after fix); `make guard-probe`
+  replays both fixes as `MUT-AQA-1106-01` and `MUT-AQA-1106-02` (46 manifest
+  entries total, with the 10 `MUT-SBX-*` entries from spec-0043).
+
+### Fixed — review follow-ups to the reflection PRs (#111)
+
+- `path_from_sqlite_url("sqlite:///")` now raises the documented
+  `ValueError` (`Empty sqlite URL path`) instead of returning `""`.
+  `sqlite3.connect("")` does not fail — it opens a private temporary
+  database discarded on close — so a misconfigured `MANGOMAS_DB__URL`
+  silently lost every turn. The check moved to after the leading slash is
+  stripped, where the emptiness actually appears.
+- `ci.yml` cancels superseded runs for `pull_request` events only
+  (`cancel-in-progress: ${{ github.event_name == 'pull_request' }}`); two
+  quick trunk merges no longer cancel the first merge commit's run and the
+  Codecov base report with it.
+  `test_a_push_triggered_workflow_never_cancels_a_push_run` pins it;
+  `make guard-probe` replays it as `MUT-CI-04`.
+- `dependabot.yml` excludes `ruff`/`mypy` (pip) and their pre-commit hook
+  revs from the minor/patch groups: their other half lives in another
+  ecosystem, so a grouped bump always failed pin parity and blocked every
+  other package in the group.
+- `deploy.yml`'s concurrency comment no longer claims every push queues: a
+  running deploy is never cancelled, but a newer push replaces a waiting one.
+
+### Changed — CI/CD hygiene (engineering-health reflection, PR 1)
+
+- `ci.yml`'s `push` trigger names the trunk branches only, the same
+  registry-derived list as its `pull_request` trigger, so a commit on a PR
+  branch runs the pipeline once instead of twice (push + pull_request).
+  `tests/deploy/test_ci_make_parity.py::test_push_trigger_targets_the_same_environment_branches`
+  pins the two lists equal.
+- Every workflow declares a `concurrency` group keyed on `github.ref` with
+  `cancel-in-progress: true`, except `deploy.yml`, which queues rather than
+  cancels (a half-applied deploy must finish). Every job declares a bounded
+  `timeout-minutes` (18 of 20 inherited GitHub's 360-minute default).
+  `tests/deploy/test_workflow_hardening.py` asserts presence, the 60-minute
+  ceiling, and that `deploy.yml` is the one exception; `make guard-probe`
+  replays all three as `MUT-CI-01..03`.
+- `.github/dependabot.yml` groups minor/patch bumps per ecosystem (one PR a
+  month each instead of one per package); majors stay ungrouped. The
+  lock-stepped pairs (`ruff`/`mypy` ↔ pre-commit revs, `coverage` ↔
+  `pytest-cov`) are recorded beside the config. First-party pins bumped in
+  the same PR: `actions/cache@v6`, `actions/upload-artifact@v7`.
+- `CONTRIBUTING.md` records the action-pin policy (third-party by SHA,
+  first-party `actions/*` by tag) that `test_workflow_hardening.py` was
+  already enforcing.
+
+### Changed — Coverage honesty: close the gap, ratchet the floors (engineering-health reflection, PR 2)
+
+- A full `--cov-branch` run measured 99.66 % against a 95 % global floor and
+  `adapters` at 98.28 % against 85 %. The 9 missed statements and 16 partial
+  branches are now covered by tests (`tests/test_vertex_unit.py`,
+  `tests/test_memory.py`, `tests/adapters/vector/test_chroma.py`,
+  `tests/agents/test_discovery.py`, `tests/test_summarize.py`,
+  `tests/test_middleware.py`, `tests/cognitive/test_producer_edges.py`,
+  `tests/test_storage_url_properties.py`); the one provably unreachable
+  branch (`rag/chunker.py`'s `while start < n` guard, always exited by the
+  `break`) is removed rather than excused, as is the unreachable
+  `Empty sqlite URL path` guard in `adapters/storage/_url.py` (`urlparse`
+  always yields at least `/`; `sqlite:///` resolves to `""`, documented).
+- The eight `# pragma: no cover` sites marked "defensive"/"race" were all
+  reachable and now have tests: the Postgres double-checked pool publish and
+  raising `terminate()`, `_short_name` on a truncated path, a non-object
+  JSONL row, an unparseable DSN host, the Vertex sync-iterable fallback, and
+  `_error_status`'s foreign-exception fallback. New rule, enforced by
+  `tests/test_check_coverage.py::test_every_non_type_checking_pragma_states_its_reason`:
+  a pragma outside a `TYPE_CHECKING` guard must state its reason on the
+  same line (`- requires <extra>`, `— platform-gated`).
+- Floors ratcheted to the measured value in `scripts/check_coverage.py` and
+  `pyproject.toml` addopts: global 95 → 98; `adapters` 85 → 98; `agents`,
+  `api`, `rag`, `cognitive` 95 → 98; `composition`, `cli`, `config`,
+  `telemetry`, `metrics`, `eval`, `workflow`, `harness` 95 → 100.
+  `docs/testing/regression.md` mirrors the table
+  (`test_regression_doc_floor_table_matches_the_script`); `make guard-probe`
+  replays the global-floor ↔ addopts parity, the doc ↔ script parity and the
+  pragma rule as `MUT-COV-01..03`.
+
+### Added — Studio-contract AQA lane (spec-0041)
+
+- `scripts/studio_consumer_probe.py` drives the HTTP contract MangoMas Studio
+  consumes (ADR-0038) through the real app. Journeys: profile picker, invoke
+  stamp, routing oracle, stream timeline plus `GET /history`, unknown-profile
+  400 before any SSE header, workflow validate/run through a `concat`
+  fan_out, the eval report viewer, CORS preflight and an allowed-hosts network
+  guard. `make studio-probe-mock` runs it against the in-process
+  `scripts/_openai_compat_stub.py` (no port, no network) and is a step of
+  CI's `test` job. `make studio-probe` is the opt-in run against LM Studio.
+- Live Scenario 13 (`tests/lmstudio/test_llm_profiles.py`) runs `draft`,
+  `review` and `broken` profiles on one LM Studio server. The routing oracle
+  is an unserved API version, because LM Studio answers an unknown model id
+  from the loaded model.
+- `make guard-probe` adds three probe mutations (`MUT-STUDIO-01..03`) to the
+  spec-0040 replays (`MUT-0040-M01..M14`). The stream-path entry closes a gap
+  the live suite cannot see. This branch had its own `MUT-PROF-*` copy of
+  those fourteen, with different ids and snippet wording; it was dropped at
+  merge. `test_shipped_manifest_snippets_each_occur_once` now rejects two
+  entries that prove the same guard: same file, same selected test.
+- The probe reports `SKIP` for a check live mode cannot observe (no live
+  reply names its model) rather than a pass that could not fail; skips exit 0.
+  It is split into `_studio_probe_model` / `_seams` / `_journeys` behind the
+  entry point, validates `--timeout-seconds` and a live `--base-url` as config
+  errors (exit 2), adds `--log-level`, and returns exit 1 on an unwritable
+  report instead of a traceback. The stub answers a non-object JSON body with
+  400.
+- C4 C1/C2 name MangoMas Studio as the API's external consumer. C3 gains
+  the `GET /llm/profiles` route and `_LLMProfileDispatchMixin` (spec-0040),
+  and spells out `POST /workflows/validate`.
+  `tests/tooling/test_architecture_docs.py` now requires every route in the
+  OpenAPI snapshot to appear in a C3 diagram, with a non-vacuity twin test.
+- `.gitleaks.toml` exempts the gitignored in-repo `.venv/`. Third-party test
+  keys (testcontainers, pywin32) made the local `dir` pass red on every
+  machine. The exact-set pin in `test_gitleaks_config.py` moves with it, and
+  the real-binary planted-secret test still passes.
+- `docs/testing/regression.md` lists all 14 LM Studio suites with the
+  env vars each needs. The old table stopped at v0.3.1's seven.
+- PR #107 review fixes, each with a test that failed against the previous code:
+  - The CORS journey requires a 200 preflight as well as the echoed origin.
+    Starlette echoes an allowed origin on a preflight it refuses for the
+    method.
+  - Live mode sets `NO_PROXY=*` for the run, so an `HTTP(S)_PROXY` or
+    Windows-registry proxy cannot reach a peer the host audit never records.
+  - A malformed `--base-url` authority or port is a config error (exit 2), not
+    a traceback.
+  - C3 route coverage matches whole route tokens, so `/healthz` no longer
+    masks a missing `/health` (nor `/readyz` `/ready`, nor the invoke and
+    stream paths `/agents`).
+  - `MUT-STUDIO-01`/`02` gate on per-journey mock tests
+    (`test_each_journey_passes_alone_in_mock_mode[invoke_stamp|run_timeline]`)
+    rather than one whole-run test.
+- Recorded, not built: D-11 (profile readiness), D-12 (streamed turns are
+  stored without `llm_profile`; the probe pins it), D-13 (the stamp means
+  "requested", not "served"), A5 (eval targets cannot select a profile).
+  No runtime code changed.
+
+### Added — LLM provider profiles (spec-0040 / ADR-0038)
+
+- Named LLM provider profiles, built once at startup in the composition root
+  and selected per run. `MANGOMAS_LLM_PROFILES__<NAME>__PROVIDER` / `MODEL`
+  declare a profile (`LLMProfileSettings`; `Settings.llm_profiles`); the
+  other fields inherit `MANGOMAS_LLM__*` when unset, except credentials,
+  which inherit only for a same-provider profile.
+  `composition/llm.py::build_llm_profiles` merges, resolves the profile's own
+  `secret_ref`, and builds each client through `llm_registry` — so a profile
+  may name a different provider than the base — into
+  `ctx.extras["llm_profiles"]`, with a secret-free summary in
+  `ctx.extras["llm_profile_info"]`. Profile clients close on `aclose()` with
+  the override clients.
+- Selection rides `AgentRequest.metadata["llm_profile"]` (no DTO change, no
+  protected-path edit): `agents/_prompt.py::select_llm_profile` is the pure
+  validator and `resolve_llm(ctx, agent_name, request=None)` applies the
+  precedence profile > `MODEL_OVERRIDE` > `ctx.llm`, logging
+  `llm_profile_shadows_override` when a profile shadows an override. The
+  invoke, stream and `workflows/run` routes validate before dispatch, so an
+  unknown name is a JSON 400 before any SSE header; `mangomas chat` and
+  `mangomas workflow run` gain `--profile`.
+- `MANGOMAS_LLM__PROVIDER_ALLOWLIST` (default `[]`): the first root-level
+  `Settings` validator refuses, at parse, any profile or base provider not on
+  the list, and any profile model outside `ALLOWED_MODELS`, naming the
+  offender. `["lmstudio"]` is the local-only configuration.
+- `_LLMProfileDispatchMixin` (first in both composition orchestrators'
+  bases) pre-validates in `dispatch` and stamps
+  `response.metadata["llm_profile"]` in its `_handle_step` override — before
+  `_dispatch_once` persists the turn, so the stored row and the returned
+  response agree. `_pipeline_pass` already forwards that metadata, so a
+  profile carries across pipeline stages, and the workflow `fan_out`
+  `concat` join now carries the run-scoped selector onto its synthesised
+  response so a `sequence` step after the join stays on the profile. Streams
+  carry it in the SSE `metadata` frame instead (the stored streamed turn is
+  not stamped); the `harness.agent_invoke` span gains `llm.profile`. All
+  only when a profile is selected — the default frames, rows and spans are
+  byte-identical. `LLM_PROFILE_METADATA_KEY` is defined in `config/llm.py`
+  and re-exported from `agents/_prompt.py`.
+- New `GET /llm/profiles` (under `require_auth`; `LLMProfilesResponse` /
+  `LLMProfileSummary` in `api/models.py`): names, providers and models only.
+  The OpenAPI snapshot grows by exactly that path and its two schemas.
+- `tests/deploy/_settings_names.py` now derives the dict-valued settings
+  groups (`AGENTS`, `LLM_PROFILES`) from the annotations instead of naming
+  `AGENTS` by hand, so the per-profile rows pass the env-contract in both
+  directions; `_(required)_` is accepted as a Default cell.
+- Docs: `specs/0040-llm-provider-profiles.md`,
+  `docs/adr/0038-studio-two-plane-consumer.md` (Studio is a two-plane
+  consumer: no execution through MangoMAS, no approval inbox in v1, profiles
+  not headers), and
+  `docs/plans/20261031T000000Z-studio-two-plane-delivery-plan.md` with the
+  corrected branch finding (a legacy `main` exists; `dev`/`qa` do not).
+
+### Added
+
+- `make guard-probe` / `scripts/guard_probe.py` (spec-0033): a manifest-driven
+  falsifiability probe. Each entry mutates one guard, requires that guard to
+  fail, restores the original bytes, and requires the guard to pass. It
+  refuses a dirty tree unless `--allow-dirty` is passed, and it is not part
+  of `make gate`. The manifest also carries the fourteen spec-0040 LLM-profile
+  proofs (`MUT-0040-M01` … `M14`, numbered as in PR #104), so those guards are
+  re-proven on every PR rather than once in a PR body.
+- `mangomas.utils.regex_flags`: the shared `ignorecase` / `multiline` /
+  `dotall` resolver used by the eval `regex_match` scorer and workflow
+  predicates.
+- `adapters/llm/vertex/` is split into `_sdk.py`, `_messages.py`, and
+  `_client.py`. `workflow/predicate/` is split into `_spec.py`,
+  `_json_field.py`, and `_client.py`. Both stay behind their package facades.
+- Skills `mango-aqa` and `mango-repair-loop`. The skill corpus is 23; the
+  agent corpus stays 27.
+
+### Fixed — CLI errors print one line instead of a traceback
+
+- `mangomas chat`, `history`, `rag ingest` and `rag query` let a typed runtime
+  error escape as a traceback; an unreachable LM Studio printed a full
+  `LLMUnavailable` stack. They now share `cli/_runtime.py::run_or_exit` with
+  `workflow run` and `eval`: one line, `<Command> failed: <message> (<detail>)`,
+  and exit 1.
+- A missing optional extra (`vertex`, `rag`, `embeddings-local`) raised
+  `ImportError` inside the orchestrator build and crashed with exit 1.
+  `build_or_exit` now prints `Missing optional dependency: <install hint>` and
+  exits 2, the config exit code.
+- Locked in by `tests/test_cli_runtime.py` (the `run_or_exit` and
+  missing-extra tests), `tests/test_cli.py::test_chat_maps_an_unreachable_llm_to_a_one_line_runtime_error`
+  and `tests/test_cli_rag.py::test_rag_ingest_maps_an_embedding_failure_to_a_runtime_error`.
+  `FakeLLM` gains `raise_on_complete`.
+
+### Changed — README accuracy and onboarding
+
+- `README.md` adds Prerequisites, Built-in agents, Troubleshooting and a
+  sample session, and corrects statements the code contradicted. The Vertex
+  `MODEL`/`PROJECT_ID` table now matches the code. Workflow "default-OFF" now
+  says that `POST /workflows/run` runs inline graphs unless
+  `MANGOMAS_WORKFLOW__ALLOW_INLINE_DEFINITION=false`. The SSE envelope now
+  shows the `metadata` frame. The tool agent is named `tool`. Runtime harness
+  tracing is split from the contributor tooling. AGENTS.md and CONTRIBUTING.md
+  get matching one-line fixes. The adjudication is recorded in
+  `docs/analysis/20261031-readme-peer-review-adjudication.md`. The edits stay
+  within `tests/tooling/test_doc_links.py` and
+  `tests/tooling/test_corpus_contract.py`.
+
+### Fixed — origin-delta AQA on a CUDA + LM Studio workstation (spec-0039)
+
+- `ToolAgent` with no tool registry (the shipped default) rejected any fenced
+  JSON reply as a botched tool call, so the shipped `plan-execute-review`
+  graph failed whenever the tool hop echoed the planner's plan. Without a
+  registry no tool contract is sent, so such a block is now content. A
+  configured registry still rejects it, and a valid tool call with no
+  registry still raises `ToolNotFound`.
+- The LM Studio chat and embedding adapters map a `RecursionError` from a
+  pathologically nested 2xx body to their typed malformed-response error
+  (502) instead of an untyped 500. One malformed SSE chunk (`"delta": null`,
+  a string `delta`, or a nested chunk) is now skipped instead of aborting the
+  stream.
+- An invalid `MANGOMAS_*` value now fails every CLI command with
+  `EXIT_CONFIG_ERROR` (2) and names the variable, instead of printing a
+  pydantic traceback that echoed the offending value (`SettingsErrorGroup`).
+- Live LM Studio suite: the default per-step budget is now the adapter budget
+  (240 s) rather than the 30 s production default it wrapped, so scenarios no
+  longer time out on the step for any model slower than 30 s (spec-0029 R2.5).
+- `tests/test_auth.py` passes all-bytes header mappings, so `mypy --strict`
+  stays clean when `httpx2` arrives through the `embeddings-local` extra.
+
+### Added — CUDA placement gate (spec-0039)
+
+- `make gpu` / `RUN_GPU=1` / `@pytest.mark.gpu`:
+  `tests/rag/test_device_resolution_gpu.py` asserts that auto-detect lands on
+  CUDA, and that every visible device index loads there with CPU ranking
+  parity. With the gate set and no CUDA device, it fails rather than skips.
+  The suite is listed in `HOSTED_RUNNER_INFEASIBLE`.
+- `tests/regression/test_aqa_20261029_defects.py`: mutation-proven guards for
+  the six defects above (register: `docs/testing/rca-20261029.md`).
 
 ### Fixed — the reference manifest carries what its providers need (spec-0038, P0-B)
 
@@ -1371,7 +2148,7 @@ accepted by code or configuration.
     dependency; emits structured logs in the
     `MANGOMAS_HARNESS__METRICS_NAMESPACE` namespace.
   - `HarnessSettings` group in `mangomas.config` (Pydantic v2 `BaseModel`
-    + module-level `DEFAULT_HARNESS_*` constants) with `enabled`,
+    - module-level `DEFAULT_HARNESS_*` constants) with `enabled`,
     `metrics_namespace`, `hook_log_level` fields. Defaults are
     backward-compatible (`enabled=False`); env overrides via
     `MANGOMAS_HARNESS__*`.
@@ -1518,23 +2295,27 @@ accepted by code or configuration.
 ### Added
 
 **Core platform**
+
 - `Agent` protocol with `handle(request, ctx)` contract; `StreamingAgent` extension protocol for token-level streaming.
 - `Orchestrator` with `dispatch` (buffered) and `stream_dispatch` (async-generator streaming) methods; lazy OpenTelemetry tracer (no module-level tracer capture).
 - `Registry[T]` — generic, reusable lookup store; drives both provider and agent wiring.
 - `AgentContext` — immutable context injected into every agent invocation (LLM client, turn repository, optional memory repository).
 
 **Agents**
+
 - `ChatAgent` — single-turn conversational agent with streaming fallback and warning log when the active LLM does not implement `StreamingLLMClient`.
 - `SummarizeAgent` — fetches recent conversation history and requests an LLM summary.
 - `ToolAgent` — multi-step control loop with tool-call parsing and execution.
 - `PlannerAgent` / `ReviewerAgent` — plan-then-review composition pattern.
 
 **Adapters**
+
 - `LMStudioClient` — OpenAI-compatible HTTP adapter targeting `/v1/chat/completions` and `/v1/models`; supports buffered completion, streaming, ping, and graceful close via `aclose()`.
 - `SQLiteRepository` — lightweight `TurnRepository` implementation backed by SQLite.
 - File-based memory provider.
 
 **API**
+
 - FastAPI application factory `create_app(orchestrator=None)` — lifespan manages startup/shutdown.
 - Routes: `GET /healthz`, `GET /health` (alias), `GET /readyz`, `GET /ready` (alias), `GET /agents`, `POST /agents/{name}/invoke`, `POST /agents/{name}/stream`.
 - JSON SSE envelope: `{"event": "token", "data": {"content": "..."}, "content": "..."}` with `{"event": "done"}` sentinel; top-level `content` field kept for backwards compatibility.
@@ -1543,25 +2324,30 @@ accepted by code or configuration.
 - Structured error envelope `{"error": "...", "message": "...", "detail": "..."}` mapped from domain error classes via MRO-based `_error_status`.
 
 **CLI**
+
 - `mangomas chat` — interactive single-turn CLI backed by the full agent stack.
 
 **Composition**
+
 - `agent_registry: Registry[AgentFactory]` — seeded with `chat` and `summarize`; extensible without core changes.
 - `_llm_registry` and `_storage_registry` — provider registries for LLM and storage adapters.
 - `build_orchestrator(settings)` — assembles the full runtime from settings alone; no hardcoded class names outside `composition.py`.
 
 **Observability**
+
 - Structured logging throughout; `extra={}` fields on all error and warning paths.
 - OpenTelemetry tracing via `opentelemetry-sdk`; console exporter for local development.
 - `/readyz` aggregates LLM ping and DB connectivity into a `ReadinessReport`.
 
 **Infrastructure**
+
 - Multi-stage Dockerfile; runtime stage runs as non-root user `mangomas`, honours `$PORT`, and includes a `HEALTHCHECK` against `/healthz`.
 - `.github/workflows/ci.yml` — ruff check, ruff format --check, mypy --strict over `src tests scripts`, pytest with coverage, per-package coverage floors, codecov upload.
 - `pyproject.toml` — hatchling build, all dev tooling configured, `asyncio_mode = "auto"`, `lmstudio` and `integration` pytest markers registered.
 - `pyrightconfig.json` and minimal `typings/hypothesis` stubs for VS Code editor parity with CLI mypy.
 
 **Documentation**
+
 - `docs/adr/0001-cloud-targets.md` — cloud target swap matrix (ADR-001).
 
 ### Changed
@@ -1579,7 +2365,9 @@ accepted by code or configuration.
 
 ---
 
-[Unreleased]: https://github.com/Mango-Metrics-NLM/MangoMas_V2/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/Mango-Metrics-NLM/MangoMas_V2/compare/v0.5.1...HEAD
+[0.5.1]: https://github.com/Mango-Metrics-NLM/MangoMas_V2/compare/v0.5.0...v0.5.1
+[0.5.0]: https://github.com/Mango-Metrics-NLM/MangoMas_V2/releases/tag/v0.5.0
 [0.4.0]: https://github.com/Mango-Metrics-NLM/MangoMas_V2/releases/tag/v0.4.0
 [0.3.1]: https://github.com/Mango-Metrics-NLM/MangoMas_V2/releases/tag/v0.3.1
 [0.3.0]: https://github.com/Mango-Metrics-NLM/MangoMas_V2/releases/tag/v0.3.0

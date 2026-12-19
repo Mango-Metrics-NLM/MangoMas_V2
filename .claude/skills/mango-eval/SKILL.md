@@ -2,8 +2,9 @@
 name: mango-eval
 description: >
   The offline evaluation harness in Mango-Mas V2. Use when: adding or changing
-  a Scorer (exact_match, regex_match, contains, json_keys, llm_judge,
-  embedding, cost_budget), a Sink (console, json_file, sqlite_results, webhook, langfuse), a
+  a Scorer (exact_match, regex_match, contains, json_keys, json_field,
+  tool_trajectory, composite, llm_judge, embedding, cost_budget), a Sink
+  (console, json_file, sqlite_results, webhook, langfuse), a
   Target (agent, pipeline, fan_out, echo), or a DatasetSource (jsonl, inline,
   langfuse); wiring the CI quality gate or the regression/baseline gate; or
   running `mangomas eval`. Covers the scorer_registry / sink_registry /
@@ -31,10 +32,12 @@ argument-hint: "Describe the eval change (e.g. 'add a bleu scorer', 'add a csv d
 ```
 eval/protocol.py       Scorer, ScorerContext, ScoreResult protocols
 eval/registry.py       scorer_registry (+ sibling registries per component)
-eval/scorers/          exact_match, regex_match, contains, json_keys, llm_judge, embedding, cost_budget
+eval/scorers/          exact_match, regex_match, contains, json_keys, json_field, tool_trajectory, composite, llm_judge, embedding, cost_budget
 eval/sink.py + sinks/  console, json_file, sqlite_results, webhook, langfuse
 eval/_serialize.py     report_payload(report, *, gate_result=None) — the one payload builder
 eval/target.py + targets/  agent (default), pipeline, fan_out, echo
+                         # A5: only `agent` accepts llm_profile today; A5b
+                         # (pipeline/fan_out profiles) is deferred — mango-eval-dev
 eval/dataset_source.py + sources/  jsonl (default), inline, langfuse
 eval/runner.py         EvalRunner (reuses Orchestrator) → EvalReport
 eval/gate.py           evaluate_gate() → GateResult (exit 3 on fail)
@@ -59,6 +62,7 @@ eval/discovery.py      entry-point plugins (MANGOMAS_DISCOVERY_ENABLED)
 | Fault isolation | Multiple sinks compose under per-sink fault isolation — one failing sink must not abort the others. |
 | Schema version | `EvalSettings.schema_version` is the forward-compat marker; bump deliberately, never silently. |
 | Optional deps | `langfuse` sink/source is lazy-imported behind the `langfuse` extra; module stays importable without it. |
+| Default artifact paths | `DEFAULT_SINK_ARTIFACTS` (`eval/sink.py`) + `MANGOMAS_EVAL__OUTPUT_DIR` supply `<output_dir>/report.json` (`json_file`) and `<output_dir>/results.db` (`sqlite_results`) when `sink_options` omits explicit paths; precedence is `--output-json > sink_options > output_dir`. |
 | Gate purity | `evaluate_gate` / `diff_reports` / `evaluate_regression_gate` are **pure functions** — no I/O; combine verdicts via `merge_gate_results`. |
 | One payload shape | A sink that serialises the whole report calls `eval/_serialize.py::report_payload(report, gate_result=...)` — never `dataclasses.asdict(report)` itself. `json_file` and `webhook` share it, and `baseline.load_baseline` round-trips that exact shape (the gate verdict lands under the top-level `"gate"` key). |
 
@@ -92,22 +96,22 @@ mangomas eval -d <dataset.jsonl> -s <scorer> [-t <target>] `
 ```
 
 Gate flags map to `MANGOMAS_EVAL__GATE_ENABLED`, `MIN_MEAN_SCORE`,
-`MIN_PASS_RATE`, `FAIL_ON_ERROR`, `MAX_MEAN_COST_USD` (USD, not a `[0, 1]`
-score), and the regression flags (`--baseline`, `--max-mean-score-drop`,
-`--max-pass-rate-drop`, `--no-allow-new-failures`). `--max-mean-cost-usd`
+`MIN_PASS_RATE`, `MIN_PASS_POW_K` (`--min-pass-pow-k`, requires `--trials` /
+`-k >= 2`), `FAIL_ON_ERROR`, `MAX_MEAN_COST_USD` (`--max-mean-cost-usd`, USD, not
+a `[0, 1]` score), `TRIALS` (`--trials` / `-k`), plus `JUDGE_CALIBRATION_PATH` /
+`JUDGE_PROFILE` (uncalibrated `llm_judge` scores are excluded from gate verdicts
+by default) and the regression flags (`--baseline`, `--max-mean-score-drop`,
+`--max-pass-rate-drop`, `--no-allow-new-failures`). Any gate threshold flag
 engages the gate when set; `--no-gate` still disables it.
 
-**`mean_cost_usd` is declared, not measured.** `Target.run` returns a `str`, so
-the `AgentResponse` and its metadata are dropped at that boundary and
-`ScorerContext.row_metadata` carries the *dataset row's* metadata. `cost_budget`
-therefore reads token counts the JSONL declared, or falls through to
-`len(prediction)` × a rate; no adapter emits token usage. A cost gate consequently
-fires on **verbosity** and is blind to a `MODEL_OVERRIDE` swap, a per-token price
-change, or extra tool steps. Only gate `mean_cost_usd` over a declared-cost
-dataset (the `cost_controlled_v1.jsonl` shape), and say so next to any published
-threshold. See `docs/eval/harness.md` § "What the cost threshold measures" and
-`tests/eval/test_cost_measurement_basis.py`, which pins it. Measuring cost for
-real is D15, not a present capability.
+**`mean_cost_usd` precedence (spec-0045).** `Target.run` returns `TargetOutcome`,
+carrying adapter-accumulated token usage in `TargetOutcome.metadata["usage"]`
+(`input_tokens`, `output_tokens`, `llm_calls`). `cost_budget` prefers **measured
+adapter tokens** (when `llm_calls > 0` and token counts are non-zero) over
+explicit row `cost_usd`, declared row token counts, and `len(prediction)` × output
+char rate. When using simulated/declared datasets or silent adapters, state
+whether `mean_cost_usd` reflects measured tokens or declared/fallback estimates;
+see `docs/eval/harness.md` and `tests/eval/test_cost_measurement_basis.py`.
 
 ---
 
@@ -117,7 +121,7 @@ real is D15, not a present capability.
 ruff check --fix src tests ; ruff format src tests
 mypy
 python -m pytest tests/eval -q
-python scripts/check_coverage.py      # eval floor >= 95%
+python scripts/check_coverage.py      # eval floor >= 100%
 
 # Optional Langfuse sink/source (extra + env/ADC)
 pip install -e ".[dev,langfuse]"
@@ -131,7 +135,7 @@ indirection), and ADR-0005 (regression/baseline gating).
 
 ## Constraints
 
-- DO NOT lower the `eval` (95%) coverage floor to land a change.
+- DO NOT lower the `eval` (100%) coverage floor to land a change.
 - DO NOT hard-code thresholds/paths — route them through `EvalSettings`.
 - DO NOT let a gate raise before sinks emit; the report must always be recorded.
 - DO NOT import optional-extra SDKs at module top-level — lazy-import them.

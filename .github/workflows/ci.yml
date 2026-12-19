@@ -1,24 +1,43 @@
 name: CI
 
 on:
+  # Both triggers name the same branches — the ones that *receive* merges
+  # (ADR-0036): `dev` is the integration trunk, `qa` the release candidate,
+  # `main` production.
+  #
+  # `push` was `["**"]`, so every commit on a PR branch ran this pipeline
+  # twice: once for the push, once for the `pull_request` event the same
+  # commit raises. A PR branch now runs once (pull_request); a trunk merge,
+  # which has no PR of its own, still runs once (push).
+  # tests/deploy/test_ci_make_parity.py derives both lists from the deploy
+  # registry and fails if either drifts.
   push:
-    branches: ["**"]
+    branches: ["dev", "qa", "main"]
   pull_request:
-    # The environment branches (ADR-0036): `dev` is the integration trunk,
-    # `qa` the release candidate, `main` production. `feat/initial-release`
-    # is the pre-rename name of `dev`, kept only until the rename lands so no
-    # PR loses CI in between.
-    branches: ["feat/initial-release", "dev", "qa", "main"]
+    branches: ["dev", "qa", "main"]
+
+# A newer commit on the same PR supersedes the run in flight: cancel it rather
+# than queue behind it. Keyed on the ref so branches never cancel each other.
+# Trunk pushes are never cancelled: two quick merges would otherwise leave the
+# first merge commit without a completed run, and Codecov without the base
+# report it diffs the next PR against (tests/deploy/test_workflow_hardening.py).
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # Least-privilege token: CI only needs to read the repo. codecov upload uses its
 # own token, not GITHUB_TOKEN.
 permissions:
   contents: read
 
+# Every job carries `timeout-minutes`: GitHub's default is 360, and a hung
+# step anywhere held a runner (and every PR queued behind it) for six hours.
+# Each bound is a few multiples of the job's measured duration.
 jobs:
   lint:
     name: Lint & type-check
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
 
@@ -52,6 +71,7 @@ jobs:
   test:
     name: Test (Python ${{ matrix.python-version }})
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -71,7 +91,7 @@ jobs:
 
       - name: Run pytest with coverage
         # pyproject addopts supplies --cov=mangomas, term-missing, and the
-        # global --cov-fail-under=95 (mirroring scripts/check_coverage.py,
+        # global --cov-fail-under=98 (mirroring scripts/check_coverage.py,
         # the authoritative gate run in the next step); `make test-xml` adds
         # only the coverage.xml report needed for the codecov upload below.
         run: make test-xml
@@ -87,6 +107,23 @@ jobs:
       - name: Gated suites that need no external service
         run: make gated-suites
 
+      # The Studio consumer contract (spec-0041) against an in-process LLM
+      # stub: hermetic, and any real socket the app opens fails the run.
+      - name: Studio consumer probe (mock)
+        run: make studio-probe-mock
+
+      # Harness self-test with the `echo` target (no LLM on this runner): exit
+      # codes, threshold gate and baseline regression diff must still fire.
+      # Not a quality gate — evals/README.md says what it can and cannot prove.
+      - name: Eval harness self-check
+        run: make eval-selfcheck
+
+      # Scripted agent lanes over the committed datasets (planner, reviewer,
+      # tool-agent safety rows); the baselines under evals/baselines/ are the
+      # oracle. Deterministic — no LLM on this runner.
+      - name: Eval agent lanes
+        run: make eval-lanes
+
       - name: Upload coverage report
         # Third-party action pinned to a full commit SHA (supply-chain
         # hardening — codecov's 2021 uploader compromise is the case study);
@@ -99,6 +136,7 @@ jobs:
   protected-paths:
     name: Protected-path governance gate
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     env:
       # Single source of truth for this job — referenced by both steps below
       # so the two can't independently drift to different trunks. A PR is
@@ -134,6 +172,7 @@ jobs:
   bridge-coverage:
     name: Bridge coverage gate
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
 
@@ -158,6 +197,7 @@ jobs:
   contracts-coverage:
     name: Contracts coverage gate
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
 
@@ -179,6 +219,7 @@ jobs:
   scripts-coverage:
     name: Scripts coverage gate
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
 
@@ -198,6 +239,31 @@ jobs:
       # not an assumed 95 — scripts/check_coverage.py itself is the drag.
       - name: Scripts coverage (isolated, measured floor)
         run: make scripts-coverage
+
+  guard-probe:
+    name: Guard falsifiability probe
+    runs-on: ubuntu-latest
+    # Every manifest entry runs its gate twice (red, then green); the whole
+    # manifest takes a few minutes locally. A bound keeps a hung gate from
+    # holding the runner for the 360-minute default.
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install dependencies
+        run: make install
+
+      # spec-0033 R6: its own job, never a step of the offline gate. The
+      # probe mutates the tree and restores it; a dirty checkout must not
+      # be a precondition of `make gate`.
+      - name: Prove guards still fire
+        run: make guard-probe
 
   docker-smoke:
     name: Image smoke (cloud extras importable)
@@ -220,6 +286,7 @@ jobs:
   pip-audit:
     name: Dependency vulnerability audit
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
 
@@ -242,6 +309,7 @@ jobs:
   secret-scan:
     name: Secret scan
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
         with:
@@ -253,3 +321,25 @@ jobs:
       # every job above.
       - name: Gitleaks secret scan
         run: make secret-scan
+
+  numpy-regression:
+    name: NumPy scalar regression suite
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install dependencies
+        run: make install
+
+      - name: Install NumPy for scalar regression checks
+        run: pip install "numpy>=2,<3"
+
+      - name: Run real-NumPy scalar regression suite
+        run: make numpy-regression

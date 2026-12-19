@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "mangomas"
-version = "0.4.0"
+version = "0.5.1"
 description = "Mango-Mas V2 — modular, local-first agent platform (LM Studio now, GCP later)."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -36,16 +36,16 @@ dev = [
     # coverage bump can shift a percentage under a green gate. Bump both
     # in one commit.
     "pytest-cov==7.1.0",
-    "coverage[toml]==7.16.0",
+    "coverage[toml]==7.17.1",
     "pytest-asyncio>=0.23",
     "respx>=0.21",
     # Exact-pinned and kept in lockstep with the ruff-pre-commit rev in
     # .pre-commit-config.yaml so the hook, local pip, and CI cannot drift
     # (rule availability and formatter style both change between releases).
-    "ruff==0.16.6",
+    "ruff==0.17.3",
     # Exact-pinned in lockstep with the mirrors-mypy rev in
     # .pre-commit-config.yaml, for the same reason as the ruff pin above.
-    "mypy==2.3.0",
+    "mypy==2.4.1",
     # Exact-pinned: contract semantics and the TYPE_CHECKING exclusion flag
     # change between releases. `make lint-imports` is the one invocation.
     "import-linter==2.15",
@@ -311,6 +311,10 @@ module = [
     "langfuse.*",
     "sentence_transformers",
     "sentence_transformers.*",
+    # torch arrives with the embeddings-local extra; only the CUDA placement
+    # gate (tests/rag/test_device_resolution_gpu.py) imports it directly.
+    "torch",
+    "torch.*",
 ]
 ignore_missing_imports = true
 
@@ -327,7 +331,7 @@ disallow_incomplete_defs = false
 minversion = "8.0"
 # --cov-fail-under mirrors GLOBAL_FLOOR in scripts/check_coverage.py — the
 # authoritative gate (per-package floors live there); keep the two in sync.
-addopts = "-ra --strict-markers --cov=mangomas --cov-report=term-missing --cov-fail-under=95 -p no:randomly"
+addopts = "-ra --strict-markers --cov=mangomas --cov-report=term-missing --cov-fail-under=98 -p no:randomly"
 testpaths = ["tests"]
 asyncio_mode = "auto"
 # Pinned to the value pytest-asyncio has announced as its future default.
@@ -347,6 +351,7 @@ markers = [
     "rag: tests that require the chromadb extra installed",
     "langfuse: tests that require the langfuse extra installed (RUN_LANGFUSE=1)",
     "gitleaks: tests that shell out to the real gitleaks binary (RUN_GITLEAKS=1)",
+    "gpu: tests that require a visible CUDA device (RUN_GPU=1); fail, never skip, when none is",
 ]
 
 [tool.coverage.run]

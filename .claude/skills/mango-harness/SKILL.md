@@ -14,8 +14,11 @@ argument-hint: "Name the protected file you are changing, or paste the failing g
 
 ## When to Use
 
-- Editing `core/agent.py`, `core/orchestrator.py`, `core/structured.py`,
-  `core/tools.py`, `errors.py` or `registry.py` — the six protected paths
+- Editing `core/agent.py`, `core/orchestrator/{__init__,_client}.py`,
+  `core/structured.py`, `core/tools.py`, `errors.py`, `registry.py`, or the
+  governance mechanism files (`.mcp.json`, `pyproject.toml`,
+  `scripts/_governance.py`, `scripts/check_protected_paths.py`,
+  `sitecustomize.py`, `src/mangomas/harness/governance.py`) — the thirteen protected paths
 - The `Protected-path governance gate` CI job failed and you need to know why
 - Adding or changing a hook in `.claude/settings.json`
 - Deciding whether a change is genuinely breaking, or additive and marker-free
@@ -52,11 +55,18 @@ the three cannot drift.
 | Path | Owning agent |
 |---|---|
 | `src/mangomas/core/agent.py` | `mango-schema-evolution`, fuzz-targeted by `mango-hypothesis-fuzz` |
-| `src/mangomas/core/orchestrator.py` | `mango-orchestrator-dev` |
+| `src/mangomas/core/orchestrator/__init__.py` | `mango-orchestrator-dev` |
+| `src/mangomas/core/orchestrator/_client.py` | `mango-orchestrator-dev` |
 | `src/mangomas/core/structured.py` | — (spec-0015 R4 extraction; governed since creation) |
 | `src/mangomas/core/tools.py` | fuzz-targeted by `mango-hypothesis-fuzz` |
 | `src/mangomas/errors.py` | `mango-error-taxonomy-dev` |
 | `src/mangomas/registry.py` | — |
+| `.mcp.json` | `mango-harness-dev` (governance surface, ADR-0030) |
+| `pyproject.toml` | `mango-harness-dev` (governance surface, ADR-0030) |
+| `scripts/_governance.py` | `mango-harness-dev` (governance surface, ADR-0030) |
+| `scripts/check_protected_paths.py` | `mango-harness-dev` (governance surface, ADR-0030) |
+| `sitecustomize.py` | `mango-harness-dev` (governance surface, ADR-0030) |
+| `src/mangomas/harness/governance.py` | `mango-harness-dev` (governance surface, ADR-0030) |
 
 Note `src/mangomas/core/agent.md` is **not** protected; the table lists
 `agent.py`. One character apart.
@@ -91,7 +101,8 @@ produces false confidence.
 |---|---|---|
 | Script | `scripts/lint_agent_frontmatter.py --hook pre-tool-use` | `scripts/check_protected_paths.py` |
 | Reads | one tool call's JSON on stdin | `git diff` / `git log` between PR base and head |
-| Emits | `permissionDecision: "ask"` — **never `"deny"`** | exit 1 on a missing marker |
+| Emits (protected paths) | `permissionDecision: "ask"` | exit 1 on a missing marker |
+| Emits (destructive `Bash`) | `permissionDecision: "deny"` — see `mango-sandbox` Ring 3 | exit 1 on a missing marker |
 | Authority | **advisory only** | **authoritative** |
 
 The hook matches `Edit|Write|NotebookEdit`. It therefore **cannot see a `Bash`
@@ -184,7 +195,7 @@ unless a contributor opts in.
 - DO NOT treat a green session as evidence — the hook is advisory and blind to
   `Bash`.
 - DO NOT hardcode the protected-path set; read it from `pyproject.toml`.
-- DO NOT make the hook emit `"deny"`, or return a non-zero exit from a hook mode.
+- DO NOT make the protected-path advisory hook emit `"deny"` for a protected-path edit (destructive-`Bash` commands are the only hard-deny case, owned by `mango-sandbox` Ring 3).
 
 ---
 

@@ -10,7 +10,8 @@ from typing import TYPE_CHECKING, Any
 from mangomas.adapters.storage._schema import TURN_SCHEMA_VERSION, TurnStatus
 from mangomas.adapters.vector.base import VectorMatch
 from mangomas.core.agent import AgentRequest, AgentResponse, Message
-from mangomas.core.tools import ToolSpec
+from mangomas.core.tools import ToolEffects, ToolSpec
+from mangomas.utils.llm_usage import record_call
 from tests.constants import (
     DEFAULT_TOOL_NAME,
     DEFAULT_TOOL_RESULT,
@@ -37,6 +38,13 @@ class FakeLLM:
     closed: bool = False
     pinged: bool = False
     ping_error: BaseException | None = None
+    # Seconds ``ping()`` awaits before returning or raising ``ping_error`` so
+    # readiness-budget tests can hold the LLM probe past ``ready_timeout_seconds``.
+    ping_delay_seconds: float = 0.0
+    # Raised by complete() when set — the buffered-call twin of `ping_error`, so a
+    # CLI or API test can drive a typed LLM failure (e.g. `LLMUnavailable`)
+    # through a real agent instead of stubbing the agent layer.
+    raise_on_complete: BaseException | None = None
     # Token chunks for streaming; defaults to [reply] when empty.
     chunks: list[str] = field(default_factory=list)
     # Records the (temperature, max_tokens) kwargs each complete()/stream()
@@ -56,10 +64,11 @@ class FakeLLM:
     # and a real LLM's latency is exactly what a hardware-agnostic test may not
     # depend on.
     delay_seconds: float = 0.0
-    # Seconds `ping()` awaits before answering — separate from `delay_seconds`
-    # so a slow completion never slows a readiness probe by accident. Drives the
-    # `/readyz` per-probe budget (spec-0031 S4); 0.0 skips the sleep entirely.
-    ping_delay_seconds: float = 0.0
+    # The provider usage block ``complete()`` reports into the caller's
+    # ``usage_scope`` (spec-0045 B3), in OpenAI field names
+    # (``prompt_tokens`` / ``completion_tokens``). ``None`` reports a call with
+    # no usage — the silent-provider case. With no scope open, a no-op.
+    usage: dict[str, int] | None = None
 
     async def _maybe_delay(self) -> None:
         """Await the configured delay, or nothing at all when it is zero."""
@@ -76,6 +85,9 @@ class FakeLLM:
         self.calls.append(list(messages))
         self.call_kwargs.append({"temperature": temperature, "max_tokens": max_tokens})
         await self._maybe_delay()
+        if self.raise_on_complete is not None:
+            raise self.raise_on_complete
+        record_call(self.usage)
         idx = len(self.calls) - 1
         if self.replies and idx < len(self.replies):
             return self.replies[idx]
@@ -152,10 +164,10 @@ class FakeRepository:
     """In-memory stub satisfying the TurnRepository protocol."""
 
     _turns: list[dict[str, Any]] = field(default_factory=list)
-    # Seconds `list_turns()` awaits before answering — drives the `/readyz`
-    # per-probe budget on the DB side (spec-0031 S4); 0.0 skips the sleep.
-    list_turns_delay_seconds: float = 0.0
     closed: bool = False
+    # Seconds ``list_turns()`` awaits before returning so readiness-budget tests
+    # can isolate a hung DB probe independently of the LLM check.
+    list_turns_delay_seconds: float = 0.0
 
     async def save_turn(
         self,
@@ -225,11 +237,18 @@ class FakeTool:
 
     name: str = DEFAULT_TOOL_NAME
     result: str = DEFAULT_TOOL_RESULT
+    effects: ToolEffects = ToolEffects.READ_ONLY
+    parameters_schema: dict[str, Any] = field(default_factory=dict)
     calls: list[dict[str, Any]] = field(default_factory=list)
 
     @property
     def spec(self) -> ToolSpec:
-        return ToolSpec(name=self.name, description=f"Fake tool: {self.name}")
+        return ToolSpec(
+            name=self.name,
+            description=f"Fake tool: {self.name}",
+            effects=self.effects,
+            parameters_schema=dict(self.parameters_schema),
+        )
 
     async def execute(self, arguments: dict[str, Any]) -> str:
         self.calls.append(dict(arguments))
@@ -298,6 +317,44 @@ class FakeVertexGenerativeModel:
 
     async def aclose(self) -> None:
         self.closed = True
+
+
+@dataclass
+class _FakeVertexEmbedding:
+    """Stub for ``vertexai.language_models.TextEmbedding``."""
+
+    values: list[float]
+
+
+@dataclass
+class FakeVertexEmbeddingModel:
+    """In-memory stub for ``vertexai.language_models.TextEmbeddingModel``.
+
+    Injected into :class:`~mangomas.adapters.embeddings.vertex.VertexEmbeddingClient`
+    via its ``client`` constructor argument so unit tests can drive the adapter
+    without importing the real Vertex SDK.
+
+    ``replies`` cycles across emitted embeddings across items and calls; setting
+    ``raise_on_call`` causes the next call to raise ``raise_on_call`` once.
+    """
+
+    replies: list[list[float]] = field(default_factory=lambda: [[1.0, 0.0]])
+    raise_on_call: BaseException | None = None
+    calls: list[list[str]] = field(default_factory=list)
+    _emitted: int = 0
+
+    async def get_embeddings_async(self, texts: list[str]) -> list[_FakeVertexEmbedding]:
+        self.calls.append(list(texts))
+        if self.raise_on_call is not None:
+            exc = self.raise_on_call
+            self.raise_on_call = None
+            raise exc
+        out: list[_FakeVertexEmbedding] = []
+        for _ in texts:
+            vec = self.replies[self._emitted % len(self.replies)]
+            self._emitted += 1
+            out.append(_FakeVertexEmbedding(values=list(vec)))
+        return out
 
 
 @dataclass

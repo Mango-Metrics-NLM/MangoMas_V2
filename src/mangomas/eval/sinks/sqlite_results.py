@@ -11,8 +11,6 @@ artifact for regression gating; this sink is a queryable secondary store.
 from __future__ import annotations
 
 import asyncio
-import dataclasses
-import json
 import logging
 import sqlite3
 from contextlib import closing
@@ -20,9 +18,14 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from mangomas.adapters.storage._url import path_from_sqlite_url
-from mangomas.errors import PersistenceError
+from mangomas.errors import ConfigError, PersistenceError
 from mangomas.eval._options import require_str
-from mangomas.eval.sink import Sink
+from mangomas.eval._serialize import finite_scalar, serialize_json
+from mangomas.eval.sink import (
+    SQLITE_RESULTS_DB_PATH_OPTION,
+    SQLITE_RESULTS_SINK_NAME,
+    Sink,
+)
 from mangomas.eval.sink_registry import sink_registry
 from mangomas.utils import clock
 from mangomas.utils.exc import truncated_exc_detail
@@ -64,17 +67,37 @@ CREATE TABLE IF NOT EXISTS eval_rows (
 """
 
 
+# Columns added after the first schema shipped (spec-0045 B6). ``CREATE TABLE IF
+# NOT EXISTS`` cannot widen an existing table, so ``_migrate`` adds each one
+# that is missing. ``mean_cost_usd`` was on the report but never stored.
+_ADDITIVE_REPORT_COLUMNS: tuple[tuple[str, str], ...] = (
+    ("mean_cost_usd", "REAL"),
+    ("run_json", "TEXT"),
+    # spec-0046: attempts per row and the pass^k fraction.
+    ("trials", "INTEGER"),
+    ("pass_pow_k", "REAL"),
+    # spec-0047: the judge calibration status, when a judge took part.
+    ("judge_json", "TEXT"),
+)
+
+
 class SqliteResultsSink:
     """Append the report + its rows to two tables in a SQLite database."""
 
-    name = "sqlite_results"
+    name = SQLITE_RESULTS_SINK_NAME
 
     def __init__(self, *, db_path: str) -> None:
         # Normalise ``sqlite:///...`` URLs the same way the storage adapter
         # does, so a value copied from ``MANGOMAS_DB__URL`` or a baseline's
         # ``db_path`` option resolves to the intended file instead of
         # creating a literal ``sqlite:`` directory (see ``adapters.storage._url``).
-        self._path = path_from_sqlite_url(db_path)
+        try:
+            self._path = path_from_sqlite_url(db_path)
+        except ValueError as exc:
+            raise ConfigError(
+                "sqlite_results sink option 'db_path' is not a valid SQLite URL or path",
+                detail=truncated_exc_detail(exc),
+            ) from exc
 
     async def emit(
         self,
@@ -96,12 +119,10 @@ class SqliteResultsSink:
         try:
             if self._path != ":memory:":
                 Path(self._path).parent.mkdir(parents=True, exist_ok=True)
-            gate_json = (
-                json.dumps(dataclasses.asdict(gate_result)) if gate_result is not None else None
-            )
+            gate_json = serialize_json(gate_result) if gate_result is not None else None
             with closing(sqlite3.connect(self._path)) as conn:
                 self._insert(conn, report, gate_json)
-        except (sqlite3.Error, OSError, TypeError, ValueError) as exc:
+        except (sqlite3.Error, OSError, TypeError, ValueError, OverflowError) as exc:
             # Mirror the storage adapter's truncated-detail convention (D2):
             # keep the message short and bound the untrusted exception text.
             raise PersistenceError(
@@ -109,25 +130,42 @@ class SqliteResultsSink:
             ) from exc
 
     @staticmethod
+    def _migrate(conn: sqlite3.Connection) -> None:
+        """Add the spec-0045 columns to a database created before them (additive, idempotent)."""
+        present = {row[1] for row in conn.execute("PRAGMA table_info(eval_reports)")}
+        for column, decl in _ADDITIVE_REPORT_COLUMNS:
+            if column not in present:
+                conn.execute(f"ALTER TABLE eval_reports ADD COLUMN {column} {decl}")
+
+    @staticmethod
     def _insert(conn: sqlite3.Connection, report: EvalReport, gate_json: str | None) -> None:
         conn.executescript(_SCHEMA)
+        SqliteResultsSink._migrate(conn)
+        run_json = serialize_json(report.run) if report.run is not None else None
+        judge_json = serialize_json(report.judge) if report.judge is not None else None
         cur = conn.execute(
             "INSERT INTO eval_reports "
             "(ts, scorer, agent_name, target_name, dataset_size, passed, failed, "
-            "errored, mean_score, duration_ms, gate_json) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "errored, mean_score, duration_ms, gate_json, mean_cost_usd, run_json, "
+            "trials, pass_pow_k, judge_json) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 clock.now().isoformat(),
                 report.scorer,
                 report.agent_name,
                 report.target_name,
-                report.dataset_size,
-                report.passed,
-                report.failed,
-                report.errored,
-                report.mean_score,
-                report.duration_ms,
+                int(report.dataset_size),
+                int(report.passed),
+                int(report.failed),
+                int(report.errored),
+                finite_scalar(report.mean_score),
+                finite_scalar(report.duration_ms),
                 gate_json,
+                finite_scalar(report.mean_cost_usd),
+                run_json,
+                int(report.trials),
+                finite_scalar(report.pass_pow_k),
+                judge_json,
             ),
         )
         report_id = int(cur.lastrowid or 0)
@@ -139,13 +177,13 @@ class SqliteResultsSink:
                 (
                     report_id,
                     row.row_id,
-                    row.score,
-                    int(row.passed),
-                    row.duration_ms,
+                    finite_scalar(row.score),
+                    int(bool(row.passed)),
+                    finite_scalar(row.duration_ms),
                     row.prediction,
                     row.expected,
                     row.error,
-                    json.dumps(row.metadata),
+                    serialize_json(row.metadata),
                 )
                 for row in report.rows
             ],
@@ -154,8 +192,12 @@ class SqliteResultsSink:
 
 
 def _sqlite_results_factory(options: dict[str, Any]) -> Sink:
-    db_path = require_str(options, "db_path", owner="sqlite_results sink")
+    db_path = require_str(
+        options,
+        SQLITE_RESULTS_DB_PATH_OPTION,
+        owner=f"{SQLITE_RESULTS_SINK_NAME} sink",
+    )
     return SqliteResultsSink(db_path=db_path)
 
 
-sink_registry.register("sqlite_results", _sqlite_results_factory)
+sink_registry.register(SQLITE_RESULTS_SINK_NAME, _sqlite_results_factory)

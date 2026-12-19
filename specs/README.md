@@ -78,6 +78,23 @@ thinking tool, not a gate.
 | [0035](0035-environment-branching-and-deploy.md) | Environment branches and per-environment deploy |
 | [0037](0037-a2a-interop.md) | Agent2Agent (A2A) interoperability as an opt-in boundary adapter (design only; 0036 is reserved by the reliability plan for the trust boundary) |
 | [0038](0038-cloud-image-closure-and-manifest-contract.md) | Cloud image closure (extras + one lock) and manifest provider contract |
+| [0039](0039-origin-delta-aqa.md) | Origin-delta AQA and the CUDA placement gate |
+| [0040](0040-llm-provider-profiles.md) | LLM provider profiles and the Studio boundary (`MANGOMAS_LLM_PROFILES__*`, `PROVIDER_ALLOWLIST`, `GET /llm/profiles`) |
+| [0041](0041-studio-contract-aqa.md) | Studio-contract E2E and AQA: live two-profile scenario, `MUT-STUDIO` replays, consumer probe (`make studio-probe-mock`) |
+| [0042](0042-origin-delta-aqa-20261106.md) | Origin-delta AQA for PR #111 + PR #115: dual-population, CUDA, Postgres, live LM Studio, and `ConfigError` translation on invalid SQLite URLs |
+| [0043](0043-harness-tool-and-coding-sandbox.md) | MangoMas harness tool-execution policy, repair-loop staging sandbox, and destructive-`Bash` hook gate (ADR-0039; 0042 is allocated to the origin-delta AQA PR) |
+| [0044](0044-oracle-isolation-backend.md) | Pluggable repair-loop oracle isolation backends (`docker`, `wsl`/`bubblewrap`, `none`) and `MANGOMAS_REPAIR__*` settings (ADR-0040) |
+| [0045](0045-measured-eval-and-governance-mechanisation.md) | Measured evaluation and governance mechanisation (ADR-0041) |
+| [0046](0046-pass-pow-k-trials.md) | `pass^k` trials as the reliability metric of record |
+| [0047](0047-judge-calibration-record.md) | Judge calibration record — `llm_judge` reported, not gated, until calibrated |
+| [0048](0048-judge-prompt-controls.md) | Judge prompt controls, and calibration pinned to the prompt |
+| [0049](0049-gcp-integration-demonstration.md) | GCP local-CLI demonstration: `.env.gcp-demo`, read-only `make gcp-preflight` (billing-account-open, required APIs), runbook and offline contract suites |
+| [0050](0050-origin-delta-aqa-20261112.md) | Origin-delta AQA for spec-0043..0049: dual-population (`mypy --strict` with `[cloud]`), dual-GPU, Docker/WSL oracle isolation, live LM Studio E2E, and `D-1`..`D-13` hardening |
+| [0051](0051-origin-delta-aqa-20261115.md) | Post-cutover origin-delta AQA, live/GPU/no-mock E2E, and `D-1`..`D-4` remediation (`google.genai` smoke, `/readyz` timeout budget, `MANGOMAS_EVAL__OUTPUT_DIR`, RAG/Vertex docs sync) |
+| [0052](0052-loop-trusted-base-scope-check.md) | Loop trusted base and base-anchored scope check (ADR-0042, milestone M1) |
+| [0053](0053-machine-readable-backlog.md) | Machine-readable backlog (ADR-0042, milestone M2) |
+| [0054](0054-architecture-proposal-pipeline.md) | Architecture-proposal pipeline, the propose stage (ADR-0042, milestone M3) |
+| [0055](0055-loop-evidence-ledger.md) | Loop evidence ledger and the false-accept rate (ADR-0042, milestone M4) |
 
 Note: spec and ADR numbers advance independently ("next free integer" applies
 within each directory), so the two sequences do not line up. On this branch
@@ -88,4 +105,4 @@ differently (`0007` = declarative agent workflows, `0011` = harness-hook-hardeni
 (supersedes `main`'s ADR-0007). `docs/adr/` also has no `0022`: that number was
 forward-referenced by ADR-0021 for a separate "harness governance port" ADR that
 ADR-0021 ended up absorbing, so it was never written and is left as a gap rather
-than reused. Next free spec on this branch: **0039** (0036 is reserved); next free ADR: **0038**.
+than reused. Next free spec on this branch: **0056** (0036 is reserved); next free ADR: **0043**.

@@ -1,6 +1,9 @@
 __pycache__/
 *.pyc
 .venv/
+venv/
+.venv-*/
+.certs/
 .git/
 .gitignore
 .github/
@@ -16,6 +19,17 @@ htmlcov/
 .gemini/
 product-sdlc-antigravity/
 scratch/
+artifacts/
+requirements.lock.compiled
+requirements.lock.new
+uv.lock
+.uv/
+scripts/guard_probe.py
+scripts/guard_probe_manifest.json
+scripts/studio_consumer_probe.py
+scripts/_studio_probe_*.py
+scripts/_openai_compat_stub.py
+scripts/_stdio.py
 data/
 memory/
 eval-output/
@@ -46,21 +60,51 @@ pyrightconfig.json
 .claude/
 scripts/harness_session_start.py
 scripts/lint_agent_frontmatter.py
+scripts/_destructive_bash.py
+scripts/bootstrap_gpu_env.py
 
 # Deploy tooling (ADR-0036) — runs in the deploy workflow, never in the image.
 # rendered-service.yaml is local `make deploy-render` output carrying a real
 # project id; keep it out of the build context entirely.
 deploy/
-scripts/deploy_environment.py
 rendered-service.yaml
 
-# Local scanner binaries / caches (make secret-scan, make sbom-scan, import-linter)
+# Secret / governance config — never needed inside runtime image
+.gitleaks.toml
+.gitleaksignore
+.cache/
 .import_linter_cache/
 gitleaks
+gitleaks.exe
 gitleaks.tar.gz
 trivy
+trivy.exe
 trivy.tar.gz
+*.zip
 sbom.cdx.json
+evals/
+scripts/verify_gcp_prerequisites.py
+scripts/_gcp_preflight_plan.py
+scripts/_gcp_preflight_probes.py
+scripts/_gcp_postgres_probe.py
+scripts/deploy_environment.py
+scripts/_deploy_registry.py
+scripts/_deploy_render.py
+scripts/check_coverage.py
+scripts/check_protected_paths.py
+scripts/harness_config_audit.py
+scripts/run_workflow_e2e.py
+scripts/_logging.py
+scripts/_governance.py
+scripts/_stdin_json.py
+scripts/_frontmatter_hooks.py
 
 # Dev-only pytest environment guard — not part of the runtime image
 sitecustomize.py
+
+# Runtime tool-execution and repair-loop policy is part of the runtime image;
+# its tests and fixtures are not
+tests/harness/test_tool_policy.py
+tests/harness/test_repair_sandbox.py
+tests/tooling/test_claude_code_settings.py
+tests/tooling/test_corpus_contract.py

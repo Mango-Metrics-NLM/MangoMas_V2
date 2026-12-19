@@ -1,10 +1,16 @@
-"""Vertex AI adapter — Gemini chat completions via ``vertexai.generative_models``.
+"""Vertex AI adapter — Gemini chat completions via isolated ``google.genai.Client``.
 
-The actual ``vertexai`` / ``google.cloud.aiplatform`` SDK imports are deferred to
+The actual ``google.genai`` SDK imports are deferred to
 :meth:`VertexClient.__init__` so the module is always importable, even when the
 ``vertex`` extra has not been installed. The class then raises a clear
 ``ImportError`` pointing at ``pip install mangomas[vertex]`` when the SDK is
 genuinely missing and the caller did not inject a test double.
+
+Each instance owns an isolated ``google.genai.Client(vertexai=True, ...)``
+with its own project, location, credentials, and HTTP options — avoiding the
+process-global ``vertexai.init(...)`` singleton state that collides when chat
+and embedding adapters run in different regions (for example ``global`` chat +
+``us-central1`` embeddings).
 
 Error translation is qualname-based (``type(exc).__module__ + __qualname__``)
 so unit tests can exercise the matrix without installing the Google SDK.
@@ -19,89 +25,72 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import time
-from collections.abc import AsyncGenerator, AsyncIterable, AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator
 from typing import TYPE_CHECKING, Any, Final
 
-from mangomas.adapters._vertex_errors import translate_vertex_error
+from mangomas.adapters._genai import close_client_handle, close_genai_client
+from mangomas.adapters.llm.vertex._messages import (
+    _PING_PROMPT,
+    _aiter,
+    _annotate,
+    _extract_text,
+    _vertex_role_for,
+)
+from mangomas.adapters.llm.vertex._sdk import (
+    VertexError,
+    _lazy_import_credentials,
+    _lazy_import_vertex,
+    _translate_vertex_error,
+)
 from mangomas.config import (
     DEFAULT_ERROR_DETAIL_TRUNCATE,
     DEFAULT_LLM_TEMPERATURE,
     DEFAULT_LLM_TIMEOUT_SECONDS,
 )
-from mangomas.core.agent import Message
-from mangomas.errors import LLMBadResponse, LLMError, LLMTimeout
-from mangomas.utils.exc import truncated_exc_detail
+from mangomas.errors import LLMError, LLMTimeout
 
 if TYPE_CHECKING:  # pragma: no cover
-    pass
+    from mangomas.core.agent import Message
 
 logger = logging.getLogger(__name__)
 
-__all__ = ["VertexClient", "VertexError"]
+_MS_PER_SECOND: Final[int] = 1000
 
-# Minimal prompt used by ``VertexClient.ping`` to exercise the Vertex endpoint.
-# Vertex AI does not expose a free-form health endpoint; the cheapest reachable
-# probe is a one-token completion. Module-level so the literal is named.
-_PING_PROMPT: Final[str] = "ping"
+__all__ = ["VertexClient", "VertexError", "_translate_vertex_error"]
 
 
-class VertexError(LLMBadResponse):
-    """Raised when Vertex AI returns an unexpected or malformed response."""
+class _GenAIModelAdapter:
+    """Expose ``generate_content_async`` and ``aclose`` over ``google.genai.Client``."""
 
+    def __init__(self, client: Any, *, model: str, types_mod: Any) -> None:
+        self._client = client
+        self._model = model
+        self._types = types_mod
 
-def _translate_vertex_error(exc: BaseException, *, project: str | None) -> Exception:
-    """Map a Vertex SDK exception to the typed Mango-Mas error vocabulary.
+    async def generate_content_async(
+        self,
+        contents: Any,
+        *,
+        generation_config: dict[str, Any],
+        stream: bool = False,
+    ) -> Any:
+        config = self._types.GenerateContentConfig(**generation_config)
+        if stream:
+            return await self._client.aio.models.generate_content_stream(
+                model=self._model,
+                contents=contents,
+                config=config,
+            )
+        return await self._client.aio.models.generate_content(
+            model=self._model,
+            contents=contents,
+            config=config,
+        )
 
-    Thin wrapper over the shared :func:`~mangomas.adapters._vertex_errors.translate_vertex_error`
-    that supplies this adapter's :class:`VertexError` bad-request subtype. Retained
-    as a module-level name so existing callers/tests can import it from here.
-    """
-    return translate_vertex_error(exc, project=project, bad_request_error=VertexError)
-
-
-# ── Lazy SDK loader ──────────────────────────────────────────────────────────
-
-
-_SDK_INSTALL_HINT = (
-    "Vertex AI SDK is not installed. Install the optional extra: pip install 'mangomas[vertex]'"
-)
-
-
-def _lazy_import_vertex() -> tuple[Any, Any, Any]:  # pragma: no cover - requires vertex extra
-    """Import ``vertexai``, ``Content``, ``Part`` lazily.
-
-    Returns a tuple of ``(vertexai_module, Content_cls, Part_cls)``. Raises
-    :class:`ImportError` with a clear install hint if the SDK is absent.
-
-    Excluded from coverage because the success path requires the optional
-    ``vertex`` extra to be installed; the failure path is exercised in
-    ``tests/test_vertex_unit.py::test_constructor_without_sdk_raises_import_error``
-    by monkeypatching this helper.
-    """
-    try:
-        # Lazy: SDK is an optional extra; importing at module load would force
-        # the dependency on every user, defeating the optional-extra contract.
-        import vertexai  # noqa: PLC0415
-        from vertexai.generative_models import Content, Part  # noqa: PLC0415
-    except ImportError as exc:
-        raise ImportError(_SDK_INSTALL_HINT) from exc
-    return vertexai, Content, Part
-
-
-def _lazy_import_credentials() -> Any:  # pragma: no cover - requires vertex extra
-    """Import ``google.oauth2.service_account.Credentials`` lazily.
-
-    Used only when explicit credentials are supplied. With Application Default
-    Credentials the SDK resolves auth on its own and this helper is not called.
-    Coverage exclusion mirrors :func:`_lazy_import_vertex`.
-    """
-    try:
-        # Lazy: same optional-extra contract as ``_lazy_import_vertex``.
-        from google.oauth2 import service_account  # noqa: PLC0415
-    except ImportError as exc:
-        raise ImportError(_SDK_INSTALL_HINT) from exc
-    return service_account.Credentials
+    async def aclose(self) -> None:
+        await close_genai_client(self._client)
 
 
 # ── Adapter ──────────────────────────────────────────────────────────────────
@@ -154,32 +143,37 @@ class VertexClient:
         credentials_path: str | None,
         credentials_json: str | None,
     ) -> Any:
-        """Initialise the real SDK and return a ``GenerativeModel`` instance.
+        """Initialise an isolated ``google.genai.Client`` and return its model adapter.
 
         Excluded from coverage because every call site requires the optional
         ``vertex`` extra to be installed; the early-failure path (lazy import
         raises ``ImportError``) is exercised in
         ``tests/test_vertex_unit.py::test_constructor_without_sdk_raises_import_error``.
         """
-        vertexai, Content, Part = _lazy_import_vertex()
-        self._vertexai = vertexai
+        genai, Content, Part = _lazy_import_vertex()
+        self._vertexai = genai
         self._Content = Content
         self._Part = Part
         credentials = self._resolve_credentials(
             credentials_path=credentials_path,
             credentials_json=credentials_json,
         )
-        vertexai.init(
-            project=self._project_id,
-            location=self._location,
-            credentials=credentials,
+        types_mod = genai.types
+        timeout_ms = (
+            max(1, math.ceil(self._timeout_seconds * _MS_PER_SECOND))
+            if math.isfinite(self._timeout_seconds) and self._timeout_seconds > 0
+            else None
         )
-        # Lazy: ``GenerativeModel`` is part of the optional ``vertexai`` SDK
-        # imported above; pulling it out of the eagerly-imported tuple would
-        # widen ``_lazy_import_vertex`` for one caller only.
-        from vertexai.generative_models import GenerativeModel  # noqa: PLC0415
-
-        return GenerativeModel(self._model)
+        client_kwargs: dict[str, Any] = {
+            "vertexai": True,
+            "project": self._project_id,
+            "location": self._location,
+            "http_options": types_mod.HttpOptions(timeout=timeout_ms),
+        }
+        if credentials is not None:
+            client_kwargs["credentials"] = credentials
+        client = genai.Client(**client_kwargs)
+        return _GenAIModelAdapter(client, model=self._model, types_mod=types_mod)
 
     @staticmethod
     def _resolve_credentials(
@@ -440,70 +434,6 @@ class VertexClient:
             raise self._translate_call_error(exc) from exc
 
     async def aclose(self) -> None:
-        """Release underlying resources.
-
-        The Vertex SDK manages its own gRPC transport pools; the adapter has
-        no owned sockets to release. This method exists to satisfy the
-        :class:`~mangomas.adapters.llm.base.LLMClient` protocol.
-        """
+        """Release underlying owned client resources."""
         if self._owns_client:
-            close = getattr(self._client, "aclose", None) or getattr(self._client, "close", None)
-            if callable(close):
-                result = close()
-                if hasattr(result, "__await__"):
-                    await result
-
-
-# ── Helpers (module-private) ─────────────────────────────────────────────────
-
-
-def _vertex_role_for(role: str) -> str:
-    """Map Mango-Mas roles to Vertex Gemini roles.
-
-    Gemini supports ``user`` and ``model``; everything else folds into ``user``.
-    """
-    return "model" if role == "assistant" else "user"
-
-
-def _annotate(m: Message) -> str:
-    """Prefix non-user/assistant roles so context is preserved across the fold."""
-    if m.role in ("user", "assistant"):
-        return m.content
-    return f"[{m.role}] {m.content}"
-
-
-def _extract_text(response: Any) -> str:
-    """Extract text content from a ``GenerationResponse``-like object.
-
-    The SDK exposes ``.text``; the fake client may expose the same. Empty or
-    missing text returns an empty string so the caller can decide what to do.
-
-    The SDK's ``.text`` property *raises* ``ValueError`` when the response has
-    no usable candidate (safety-blocked, zero or several candidates);
-    ``getattr(..., None)`` only absorbs ``AttributeError``, so that case is
-    mapped to the typed :class:`VertexError` here.
-    """
-    try:
-        text = getattr(response, "text", None)
-    except ValueError as exc:
-        raise VertexError(
-            "Vertex AI returned no usable candidate", detail=truncated_exc_detail(exc)
-        ) from exc
-    if text is None:
-        return ""
-    return str(text)
-
-
-async def _aiter(stream_result: Any) -> AsyncIterable[Any]:
-    """Normalise ``stream_result`` to an async iterable.
-
-    ``GenerativeModel.generate_content_async(stream=True)`` returns an object
-    that is itself async-iterable. Some fakes hand back a plain async generator
-    instead. This helper accepts either.
-    """
-    if hasattr(stream_result, "__aiter__"):
-        async for item in stream_result:
-            yield item
-        return
-    for item in stream_result:  # pragma: no cover - sync-iterable fallback
-        yield item
+            await close_client_handle(self._client)

@@ -43,9 +43,21 @@ on:
 permissions:
   contents: read
 
+# One run per ref at a time, and a running deploy is NEVER cancelled: it must
+# run to completion. GitHub holds at most one *pending* run per group, though,
+# so a third push replaces the waiting second one — the latest commit deploys
+# and an intermediate one may never deploy at all. The deploy job below adds a
+# per-environment group on top of this one.
+# tests/deploy/test_workflow_hardening.py pins this as the one workflow whose
+# runs are not disposable.
+concurrency:
+  group: deploy-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   plan:
     name: Plan deploy environment
+    timeout-minutes: 10
     # Branch pushes deploy only once the per-environment GCP resources exist.
     # Until an admin sets the MULTI_ENV_DEPLOY_ENABLED repository variable, a
     # push to dev/qa skips cleanly instead of failing red on every merge.
@@ -94,6 +106,7 @@ jobs:
     # (tests/deploy/test_ci_make_parity.py's one-place rule).
     name: Verify before deploy
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     needs: plan
     steps:
       - uses: actions/checkout@v7
@@ -107,6 +120,28 @@ jobs:
       - name: Install dependencies
         run: make install
 
+      # The offline half of ci.yml's `lint` job, in the same order, so a tag or
+      # a manual dispatch cannot ship a tree CI never linted or type-checked
+      # (spec-0045 A3). `protected-paths` is deliberately absent: it needs a
+      # base ref to diff against and a release has none.
+      - name: Validate config
+        run: make validate-config
+
+      - name: Lint
+        run: make lint
+
+      - name: Format check
+        run: make format-check
+
+      - name: Frontmatter lint
+        run: make frontmatter
+
+      - name: Type-check
+        run: make typecheck
+
+      - name: Import-layering contracts
+        run: make lint-imports
+
       - name: Run pytest with coverage
         run: make test
 
@@ -119,6 +154,7 @@ jobs:
   deploy:
     name: Build, push & deploy
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     needs: [plan, verify]
     # The GitHub Environment carries this environment's deploy identity and
     # protection rules (prod: tag v* only + required reviewer).
@@ -151,8 +187,9 @@ jobs:
       # `local-model` to Vertex.
       LLM_MODEL: ${{ vars.VERTEX_MODEL }}
       # Smoke-probe tunables (workflow env, not hard-coded in the script):
-      # /readyz exercises the live LLM/DB reachability probe, so allow the
-      # revision a short settling window before declaring the deploy failed.
+      # /ready exercises the live LLM/DB reachability probe (/readyz alias stays
+      # available internally), so allow the revision a short settling window
+      # before declaring the deploy failed.
       SMOKE_ATTEMPTS: "10"
       SMOKE_RETRY_SECONDS: "6"
     steps:
@@ -224,19 +261,27 @@ jobs:
         # no allUsers invoker binding, so the service stays private.
         run: make deploy-apply
 
-      - name: Smoke-test deployed service (/healthz + /readyz)
+      - name: Smoke-test deployed service (/health + /ready)
         # The service is private (no allUsers run.invoker binding — see the
         # step above), so an anonymous probe would get 401/403 and prove
-        # nothing about health. The probe authenticates with an identity token
-        # minted from the WIF-federated deploy service account
-        # (`gcloud auth print-identity-token`); that account must therefore
-        # hold roles/run.invoker on the service. `curl -f` turns any non-2xx
-        # into a non-zero exit, failing the job.
+        # nothing about health. WIF credentials cannot mint an ID token
+        # directly (`print-identity-token` fails); impersonate the deploy SA
+        # with --audiences set to the service URL. That SA must hold
+        # roles/run.invoker on the service and roles/iam.serviceAccountTokenCreator
+        # on itself. `curl -f` turns any non-2xx into a non-zero exit.
+        #
+        # Probe /health + /ready (not /healthz|/readyz): Cloud Run known-issues
+        # recommend avoiding all paths ending in z; exact /healthz is answered
+        # by Google Frontend with HTML 404 before the container sees it.
+        env:
+          DEPLOY_SERVICE_ACCOUNT: ${{ secrets.GCP_DEPLOY_SERVICE_ACCOUNT }}
         run: |
           set -euo pipefail
           URL="$(gcloud run services describe "$SERVICE" --region "$REGION" --format 'value(status.url)')"
-          TOKEN="$(gcloud auth print-identity-token)"
-          for path in /healthz /readyz; do
+          TOKEN="$(gcloud auth print-identity-token \
+            --impersonate-service-account="${DEPLOY_SERVICE_ACCOUNT}" \
+            --audiences="${URL}")"
+          for path in /health /ready; do
             ok=0
             for _ in $(seq 1 "$SMOKE_ATTEMPTS"); do
               if curl -fsS -m 10 -H "Authorization: Bearer ${TOKEN}" "${URL}${path}" > /dev/null; then
