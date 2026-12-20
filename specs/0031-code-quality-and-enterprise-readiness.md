@@ -364,6 +364,12 @@ and 2 proposed: `API__CORS_ALLOW_ORIGINS`, `API__CORS_ALLOW_METHODS`,
 `EVAL__DATASET_PATH`. The test is trivial; **deciding which lines are
 illustrative is the deliverable.**
 
+*Landed 2026-12-08.* The three `API__*` lines now state the defaults, and
+`tests/deploy/test_env_example_contract.py` holds the guard. The rule that
+decides "illustrative": a field whose default is unset has nothing to
+contradict, and the remaining nine lines are a reviewed `(name, value)`
+allow-list. `LOG__BODY_TRUNCATE` left the table by being removed (S12).
+
 **S12 — a documented setting must reach a consumer. [run]** Three `ApiSettings`
 fields resolve, parse and are documented, and are read by nothing outside
 `config/`: `ready_timeout_seconds` (S4), `host`, `port`. A fourth,
@@ -373,6 +379,10 @@ is the plain `PORT` variable (`Dockerfile:31,62`).
 
 - WHEN a documented field has no consumer outside `config/`, THEN a test fails.
 - WHEN every documented field is consumed, THEN it passes.
+
+*Partly landed 2026-12-08.* `log.body_truncate` is removed, and
+`ready_timeout_seconds` gained its consumer earlier (S4). `host` / `port`
+and the general "has a consumer" test remain open.
 
 ## Decisions required (not defects)
 
