@@ -27,6 +27,7 @@ from pydantic import BaseModel
 from pydantic_core import PydanticUndefined
 
 from mangomas.config import Settings
+from tests.constants.config import DEFAULT_LLM_BASE_URL, DEFAULT_LLM_MODEL
 from tests.constants.corpus import ROOT_INSTRUCTION_RELPATHS
 from tests.deploy import _settings_names
 
@@ -507,14 +508,28 @@ _ILLUSTRATIVE_OVERRIDES: frozenset[tuple[str, str]] = frozenset(
 )
 
 
-def _same_value(stated: str, default: str) -> bool:
-    """Equal after doc normalisation, or numerically (`60` is `60.0`)."""
-    if _normalise_documented(stated) == _normalise_documented(default):
-        return True
+_BOOL_WORDS = frozenset({"true", "false"})
+
+
+def _decoded(text: str) -> object:
+    """JSON value of *text* where it parses (numbers, lists, maps), else the text."""
     try:
-        return float(stated) == float(default)
+        return json.loads(text)
     except ValueError:
-        return False
+        return text
+
+
+def _same_value(stated: str, default: str) -> bool:
+    """Whether a stated value equals the rendered default, by the value's type.
+
+    Booleans ignore case, as pydantic does when it reads them. Numbers and
+    JSON containers compare decoded, so ``60`` equals ``60.0`` and spacing
+    inside a list does not matter. Any other string must match exactly: a
+    model id or a URL path that differs only in case is a different value.
+    """
+    if stated.lower() in _BOOL_WORDS and default in _BOOL_WORDS:
+        return stated.lower() == default
+    return _decoded(stated) == _decoded(default)
 
 
 def _contradicted_defaults(text: str) -> list[tuple[str, str, str]]:
@@ -542,9 +557,12 @@ def test_env_example_values_do_not_contradict_the_defaults() -> None:
 
 
 def test_env_example_value_guard_catches_a_contradiction() -> None:
-    """The three values this guard was written for, plus an allow-listed name
-    whose value drifted: each must be reported."""
+    """The three values this guard was written for, an allow-listed name whose
+    value drifted, and two string values that differ only in case: each must
+    be reported. A model id and a URL path are case-sensitive."""
     text = (
+        f"# MANGOMAS_LLM__MODEL={DEFAULT_LLM_MODEL.upper()}\n"
+        f"# MANGOMAS_LLM__BASE_URL={DEFAULT_LLM_BASE_URL.upper()}\n"
         "# MANGOMAS_API__READY_TIMEOUT_SECONDS=5.0\n"
         "MANGOMAS_API__HISTORY_DEFAULT_LIMIT=50   # page size\n"
         "# MANGOMAS_API__HISTORY_MAX_LIMIT=500\n"
@@ -554,6 +572,8 @@ def test_env_example_value_guard_catches_a_contradiction() -> None:
         "# MANGOMAS_EVAL__MIN_PASS_RATE=0.9\n"
     )
     assert [name for name, _, _ in _contradicted_defaults(text)] == [
+        "MANGOMAS_LLM__MODEL",
+        "MANGOMAS_LLM__BASE_URL",
         "MANGOMAS_API__READY_TIMEOUT_SECONDS",
         "MANGOMAS_API__HISTORY_DEFAULT_LIMIT",
         "MANGOMAS_API__HISTORY_MAX_LIMIT",
