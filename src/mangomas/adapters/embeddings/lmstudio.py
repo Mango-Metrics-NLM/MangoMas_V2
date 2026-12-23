@@ -71,13 +71,18 @@ class LMStudioEmbeddingClient(SingleTextEmbedMixin, OpenAICompatHTTPClient):
         )
         # ``resp.json()`` sits inside the ``try`` so a non-JSON 200 (a proxy's
         # HTML page) surfaces as the typed error rather than an untyped 500.
+        # ``body is None`` in the handler below means decoding failed: the cause
+        # is dropped, because ``JSONDecodeError.doc`` holds the whole upstream
+        # body and a chained traceback would print it (C1). Shape errors keep it.
         body: Any = None
         try:
             body = resp.json()
             return _vectors_in_order(body["data"], expected=len(texts))
         # RecursionError: a pathologically nested body (spec-0039 D-4).
         except (KeyError, IndexError, TypeError, ValueError, RecursionError) as exc:
-            raise self._malformed_response(f"{type(exc).__name__}: {exc}", body=body) from exc
+            raise self._malformed_response(f"{type(exc).__name__}: {exc}", body=body) from (
+                None if body is None else exc
+            )
 
 
 def _vectors_in_order(rows: Any, *, expected: int) -> list[list[float]]:

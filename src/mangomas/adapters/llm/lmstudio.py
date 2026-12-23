@@ -69,6 +69,9 @@ class LMStudioClient(OpenAICompatHTTPClient):
         # an HTML page is a malformed *upstream* response, not a bug in this
         # process, so it must surface as the same typed ``LMStudioError`` as a
         # JSON body of the wrong shape rather than as an untyped 500.
+        # ``body is None`` in the handler below means decoding failed: the cause
+        # is dropped, because ``JSONDecodeError.doc`` holds the whole upstream
+        # body and a chained traceback would print it (C1). Shape errors keep it.
         body: Any = None
         try:
             body = resp.json()
@@ -76,7 +79,9 @@ class LMStudioClient(OpenAICompatHTTPClient):
         # RecursionError: the C JSON scanner's answer to a pathologically
         # nested body — still a malformed upstream response (spec-0039 D-4).
         except (KeyError, IndexError, TypeError, ValueError, RecursionError) as exc:
-            raise self._malformed_response(f"{type(exc).__name__}: {exc}", body=body) from exc
+            raise self._malformed_response(f"{type(exc).__name__}: {exc}", body=body) from (
+                None if body is None else exc
+            )
         if not isinstance(content, str):
             # ``null`` content (a refusal or a tool-only turn) used to be
             # stringified to the literal ``"None"`` and handed to the caller.

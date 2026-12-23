@@ -9,6 +9,26 @@ Versioning: [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed — trunk defects from live LM Studio E2E (2026-10-06/07)
+
+- **Step-budget diagnostic.** `build_orchestrator` warns
+  (`event=step_budget_below_llm_timeout`) when
+  `MANGOMAS_LOOP__STEP_TIMEOUT_SECONDS` < `MANGOMAS_LLM__TIMEOUT_SECONDS`, true
+  of the shipped defaults (30 s < 60 s). Defaults are unchanged.
+- **Workflow demo loop (L-T1).** The loop agent now receives the sentinel
+  instruction via its system prompt; a `sequence` drops the user prompt, so it
+  previously always ended in `MaxStepsExceeded`.
+- The typed 502 for non-JSON LM Studio bodies (D2), UTF-8 stdio for
+  `scripts/run_workflow_e2e.py` (D5), `ToolAgent` treating JSON as the reply
+  when no registry is configured (L-D1) and the `tests/test_auth.py` header
+  typing (D3) were found by the same E2E run but reached `dev` independently;
+  this branch now uses `dev`'s implementations and keeps its regression guards.
+
+Guards: `tests/regression/test_aqa_20261006_defects.py`,
+`tests/regression/test_aqa_20261007_live.py`,
+`tests/composition/test_step_budget_diagnostic.py`,
+`tests/test_run_workflow_e2e.py`.
+
 ### Fixed — Signal producer probe, `.env.example` values (salvage of PR #102)
 
 - `composition/signal.py` now fails the build with `ConfigError` when
