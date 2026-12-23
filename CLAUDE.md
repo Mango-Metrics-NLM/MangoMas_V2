@@ -47,7 +47,7 @@ when". Name them directly:
 | `mango-adr-author` | ADRs in `docs/adr/` (writes markdown only) |
 | `mango-pr-watcher` | PR activity triage (read-only reporter) |
 | `mango-llm-adapter-dev` / `mango-storage-adapter-dev` | `adapters/llm/` / `adapters/storage/` |
-| `mango-orchestrator-dev` | `core/orchestrator.py` and the whole dispatch surface, incl. `stream_dispatch` |
+| `mango-orchestrator-dev` | `core/orchestrator/` and the whole dispatch surface, incl. `stream_dispatch` |
 | `mango-error-taxonomy-dev` | `errors.py` + `api/errors.py::_ERROR_STATUS` |
 | `mango-telemetry-exporter-dev` | The OTel exporter seam in `mangomas.telemetry` |
 | `mango-workflow-graph-dev` | `workflow/` — graph model, registry, predicates, executor |
@@ -59,7 +59,7 @@ when". Name them directly:
 | `mango-agent-impl-dev` | The built-in agents under `agents/` + `_prompt` / `_structured` / discovery + `src/mangomas/cognitive/` producer |
 | `mango-cli-dev` | `cli/` — the `main.py` facade, `_app` assembly order, the `_runtime` seam |
 | `mango-harness-dev` | `harness/` + the four `scripts/` harness entry points |
-| `mango-ci-dev` | `Makefile`, `.github/workflows/`, `dependabot.yml`, `deploy/`, `tests/deploy/` |
+| `mango-ci-dev` | `Makefile`, `.github/workflows/`, `dependabot.yml`, `deploy/` (incl. the `environments.yaml` registry), `scripts/deploy_environment.py`, `tests/deploy/` |
 | `mango-api-impl-dev` | The FastAPI assembly layer — `create_app` + middleware order, `api/middleware/`, `auth.py`, `health.py`, `tracing.py`, the system/workflow routers, `tenancy.py` |
 
 **Agents vs skills.** They are different things and the tie-break matters:
@@ -110,12 +110,14 @@ per chunk (never across a `yield`, which would leak the span into the
 consumer's own spans) and closes on full drain, an upstream error, or
 early consumer abandonment alike — see ADR-0021.
 
-`src/mangomas/harness/` (`governance.py`, `config_audit.py`) hosts the
-in-package governance logic: the protected-path set and `BREAKING-CHANGE`
-marker aliases (read from `pyproject.toml`'s `[tool.mangomas.governance]`
-table — the single source of truth, shared with `scripts/lint_agent_frontmatter.py`
-and `scripts/check_protected_paths.py`), and the `ConfigChange` hook's
-decision table.
+`src/mangomas/harness/` (`governance.py`, `config_audit.py`, `tool_policy.py`,
+`repair_sandbox.py`, `isolation/`) hosts the in-package governance and runtime
+containment logic: the protected-path set and `BREAKING-CHANGE` marker aliases
+(read from `pyproject.toml`'s `[tool.mangomas.governance]` table — the single
+source of truth, shared with `scripts/lint_agent_frontmatter.py` and
+`scripts/check_protected_paths.py`), the `ConfigChange` hook's decision table,
+Ring 1 `ToolEffects`/argument-schema policy, and Ring 2/3 repair-loop staging and
+oracle isolation backends (ADR-0039, ADR-0040).
 
 Protected core paths (`src/mangomas/core/agent.py`,
 `src/mangomas/core/orchestrator/`, `src/mangomas/core/structured.py`,
@@ -138,7 +140,7 @@ hook (below) is **advisory only**: it cannot be a complete gate regardless
 of internal correctness, since `Bash`/MCP filesystem tool calls bypass its
 `Edit|Write|NotebookEdit` matcher entirely.
 
-Four scripts in `scripts/` complete the harness:
+Harness scripts in `scripts/` complete the layer:
 
 - `lint_agent_frontmatter.py` — Pydantic-validated lint of
   `.claude/agents/mango-*.md` / `.claude/skills/*/SKILL.md` frontmatter
@@ -157,10 +159,11 @@ Four scripts in `scripts/` complete the harness:
   **stdlib-only** hook
   modes reading Claude Code's tool-call JSON from stdin (never a
   `$CLAUDE_TOOL_INPUT_*` env var — Claude Code does not define one):
-  `--hook pre-tool-use` emits an advisory `permissionDecision: "ask"` for a
-  protected-path edit, and `--hook post-tool-use --emit-path` prints the
-  edited file's path for piping into `ruff check --fix`. Neither mode
-  requires `pydantic`/`pyyaml` to be installed. The legacy
+  `--hook pre-tool-use` emits `permissionDecision: "ask"` on a
+  protected-path edit and hard `permissionDecision: "deny"` on host-destructive
+  `Bash` commands (`scripts/_destructive_bash.py`, ADR-0039), while
+  `--hook post-tool-use --emit-path` prints the edited file's path for piping into
+  `ruff check --fix`. Neither mode requires `pydantic`/`pyyaml` to be installed. The legacy
   `--check-protected-paths <path>` flag (staged-diff based) remains for
   pre-commit, where a staged diff genuinely exists.
 - `check_protected_paths.py` — the CI gate described above.
@@ -172,6 +175,9 @@ Four scripts in `scripts/` complete the harness:
 - `harness_session_start.py` — SessionStart hook for Claude Code on
   the web. Emits a single-line JSON probe report (venv + LM Studio)
   so a fresh session knows what's available. Always returns `EXIT_OK`.
+- `guard_probe.py` — manifest-driven falsifiability probe (`make guard-probe`).
+  It mutates a guard, requires the gate to go red, and restores the original
+  bytes. It is not part of `make gate`.
 
 ## Claude Code Skills
 
@@ -186,6 +192,7 @@ tree serves both.
 | `mango-testing` | Writing/running tests, extending fakes, coverage |
 | `mango-adapter` | Adding a new LLM/storage/memory/secrets adapter |
 | `mango-agent-add` | Adding a new agent following the 4-step pattern |
+| `mango-aqa` | Origin-delta lanes, red-first guards, `make gpu`, `make guard-probe` |
 | `mango-error` | Adding a new error type with HTTP mapping |
 | `mango-observability` | Instrumenting with spans + structured logging |
 | `mango-config` | Adding a new tunable to `Settings` |
@@ -196,10 +203,19 @@ tree serves both.
 | `mango-cognitive` | CognitiveSignal 1.1.0 producer: `MANGOMAS_SIGNAL__*`, extras sink, INV-16 |
 | `mango-harness` | Protected-path governance, the `BREAKING-CHANGE` trailer, hooks |
 | `mango-deploy` | Cloud Run deploy + telemetry-exporter selection (GCP swap) |
+| `mango-soft-deploy` | Soft-deploy smoke on non-`z` probes, WIF impersonation, and two-credential invoke (`dev`/`qa`) |
+| `mango-supply-chain` | Two-pass gitleaks scan, non-vacuity selftest, `requirements.lock` / SBOM / ignore parity |
+| `mango-gcp-demo` | GCP local-CLI demo: `make gcp-preflight` first, billing-account trap, consent before billed calls (spec-0049) |
 | `mango-release` | Drafting CHANGELOG, PR description, pre-merge checklist |
+| `mango-repair-loop` | Governed local-LLM repair: stage, oracle, then promote |
+| `mango-sandbox` | Runtime `ToolEffects` policy, repair-loop staging containment, destructive-`Bash` blocks, WSL2 sandbox setup |
+| `mango-promote` | dev → qa → main promotion, release tags, hotfix + back-merge (ADR-0036) |
 | `mango-mutation-proof` | Proving a guard fails when the thing it guards breaks |
 | `mango-coverage-audit` | Checking a coverage number is measured over the right denominator |
 | `mango-decompose` | Splitting a god file into a package: extract, facade, wire into `test_import_compat.py`, verify per-submodule coverage |
+| `mango-composition-builder` | Building dynamic, declarative, backwards-compatible LLM factory compositions |
+| `mango-eval-runner` | Creating and executing automated evaluations and custom scorers |
+| `mango-workflow-generator` | Generating and managing declarative workflow definitions (JSON) |
 
 ---
 
@@ -240,4 +256,3 @@ stack; sends code to third parties by default) — see ADR-0020 before
 re-proposing it.
 
 ---
-

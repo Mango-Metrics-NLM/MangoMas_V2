@@ -19,8 +19,11 @@ from pathlib import Path, PurePosixPath
 
 import pytest
 
+from tests.constants.deploy import CLOUD_EXTRA, IMAGE_EXTRAS_BUILD_ARG
+from tests.deploy import _dockerfile
+
 _REPO_ROOT = Path(__file__).resolve().parents[2]
-_DOCKERFILE = _REPO_ROOT / "Dockerfile"
+_DOCKERFILE = _dockerfile.DOCKERFILE
 _DOCKERIGNORE = _REPO_ROOT / ".dockerignore"
 
 # ``COPY [--flag ...] <src>... <dest>`` — capture the argument span, minus flags.
@@ -149,6 +152,42 @@ def test_lockfile_exists_and_actually_pins() -> None:
     assert unpinned == []
 
 
+# ── extras (spec-0038) ────────────────────────────────────────────────────────
+
+
+def test_runtime_install_defaults_to_the_cloud_extras() -> None:
+    """The image installs ``mangomas[cloud]`` unless a build arg says otherwise.
+
+    ``deploy/service.yaml`` selects Vertex, Cloud SQL Postgres, Secret Manager
+    and Cloud Trace; each adapter lazy-imports its SDK, so an image built
+    without the extras *boots* and fails on the first request. The default
+    must therefore be the cloud set, and the install line must expand it.
+    """
+    assert _dockerfile.build_arg_default(IMAGE_EXTRAS_BUILD_ARG) == CLOUD_EXTRA
+    dockerfile = _dockerfile.text()
+    # The `${VAR:+[${VAR}]}` form appends `[cloud]` to the wheel path when the
+    # arg is non-empty and nothing when it is empty (a slim local image).
+    assert f"${{{IMAGE_EXTRAS_BUILD_ARG}:+[${{{IMAGE_EXTRAS_BUILD_ARG}}}]}}" in dockerfile, (
+        f"runtime install does not expand {IMAGE_EXTRAS_BUILD_ARG} into the wheel's extras"
+    )
+
+
+def test_an_emptied_extras_default_is_detected() -> None:
+    """Mutation proof: ``ARG MANGOMAS_EXTRAS=`` (slim image) must read as empty."""
+    real = _dockerfile.text()
+    mutated = re.sub(
+        rf"^(\s*ARG\s+{IMAGE_EXTRAS_BUILD_ARG}=)\S*", r"\1", real, count=1, flags=re.MULTILINE
+    )
+    assert mutated != real
+    assert _dockerfile.build_arg_default(IMAGE_EXTRAS_BUILD_ARG, source=mutated) == ""
+
+
+def test_a_missing_extras_declaration_is_detected() -> None:
+    """A Dockerfile without the ARG must fail the parser, not return ``""``."""
+    with pytest.raises(AssertionError, match=IMAGE_EXTRAS_BUILD_ARG):
+        _dockerfile.build_arg_default(IMAGE_EXTRAS_BUILD_ARG, source="FROM scratch\n")
+
+
 # ── matcher semantics ─────────────────────────────────────────────────────────
 # The guard above is only as trustworthy as its matcher, so pin the three
 # Dockerfile behaviours an exact/prefix-only implementation silently gets wrong.
@@ -187,3 +226,41 @@ def test_ignore_rules_preserve_negation_and_order() -> None:
     )
     # Comments and blank lines never become rules.
     assert all(pattern and not pattern.startswith(("#", "!")) for pattern, _ in rules)
+
+
+@pytest.mark.parametrize(
+    "local_path",
+    [
+        ".venv/pyvenv.cfg",
+        ".venv-gpu/pyvenv.cfg",
+        ".venv-aqa311/pyvenv.cfg",
+        "venv/pyvenv.cfg",
+        "uv.lock",
+        ".uv/cache",
+        ".env.gcp-demo",
+        ".gitleaksignore",
+        "scripts/deploy_environment.py",
+        "scripts/_deploy_registry.py",
+        "scripts/_deploy_render.py",
+        "scripts/verify_gcp_prerequisites.py",
+        "scripts/_gcp_preflight_plan.py",
+        "scripts/_gcp_preflight_probes.py",
+        "scripts/_gcp_postgres_probe.py",
+    ],
+)
+def test_local_venvs_uv_and_env_templates_are_excluded_from_build_context(local_path: str) -> None:
+    """Secondary virtualenvs, ``uv.lock``, and local env templates stay outside Docker context."""
+    assert _exclusion_rule(local_path, _ignore_rules()) is not None, (
+        f".dockerignore must exclude {local_path!r}"
+    )
+
+
+def test_gitignore_excludes_secondary_venvs_and_uv_artifacts() -> None:
+    """``.gitignore`` excludes secondary interpreter virtualenvs and ``uv.lock``."""
+    gitignore_lines = {
+        line.strip()
+        for line in (_REPO_ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
+        if line.strip() and not line.lstrip().startswith("#")
+    }
+    for required in (".venv/", ".venv-*/", "venv/", "uv.lock", ".uv/"):
+        assert required in gitignore_lines, f".gitignore missing {required!r}"

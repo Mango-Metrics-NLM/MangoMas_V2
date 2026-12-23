@@ -26,7 +26,10 @@ e2e = load_script_module(constants.WORKFLOW_E2E_SCRIPT)
 # The codec Windows assigns a redirected stdout; it cannot encode the banner's
 # arrows, which is exactly what crashed the script before any work ran (D5).
 _LEGACY_CONSOLE_CODEC = "cp1252"
-_NON_WINDOWS_PLATFORM = "linux"
+# What `scripts/_stdio.configure_utf8_stdio` keys on and reconfigures to; the
+# helper itself is unit-tested in tests/test_scripts_shared_helpers.py.
+_WINDOWS_PLATFORM = "win32"
+_UTF8 = "utf-8"
 
 
 def _legacy_stream(raw: io.BytesIO | None = None) -> io.TextIOWrapper:
@@ -66,16 +69,21 @@ async def test_main_closes_orchestrator_when_workflow_raises(
     assert orch.closed is True
 
 
-async def test_main_returns_ok_and_closes_orchestrator_on_max_steps(
+async def test_main_fails_and_closes_orchestrator_on_max_steps(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """``MaxStepsExceeded`` stays a tolerated outcome: exit 0 + ``aclose``."""
+    """``MaxStepsExceeded`` is a *failed* run: the runtime exit code + ``aclose``.
+
+    It used to return 0, so a CI step calling this script passed with the loop
+    sentinel never emitted. Mutation (proved while writing): restoring the
+    ``return 0`` fails this test."""
     orch = FakeOrchestrator(raise_on_dispatch=MaxStepsExceeded(steps=e2e._LOOP_MAX_STEPS))
     _install(monkeypatch, orch)
 
     exit_code = await e2e._main()
 
-    assert exit_code == constants.WORKFLOW_E2E_EXIT_OK
+    assert exit_code == constants.EXIT_RUNTIME_ERROR
+    assert exit_code != constants.WORKFLOW_E2E_EXIT_OK
     assert orch.closed is True
 
 
@@ -105,7 +113,7 @@ async def test_main_survives_a_legacy_codec_stdout_on_windows(
     stdout, stderr = _legacy_stream(raw_stdout), _legacy_stream()
     monkeypatch.setattr(sys, "stdout", stdout)
     monkeypatch.setattr(sys, "stderr", stderr)
-    monkeypatch.setattr(sys, "platform", e2e._WINDOWS_PLATFORM)
+    monkeypatch.setattr(sys, "platform", _WINDOWS_PLATFORM)
     orch = FakeOrchestrator()
     _install(monkeypatch, orch)
 
@@ -114,27 +122,9 @@ async def test_main_survives_a_legacy_codec_stdout_on_windows(
     assert exit_code == constants.WORKFLOW_E2E_EXIT_OK
     assert orch.closed is True
     stdout.flush()
-    written = raw_stdout.getvalue().decode(e2e._STDIO_ENCODING)
+    written = raw_stdout.getvalue().decode(_UTF8)
     assert "\u2192" in written
     assert constants.WORKFLOW_E2E_ELAPSED_MARKER in written
-
-
-def test_ensure_utf8_stdio_reconfigures_on_windows() -> None:
-    stream = _legacy_stream()
-    e2e._ensure_utf8_stdio([stream], platform=e2e._WINDOWS_PLATFORM)
-    assert stream.encoding == e2e._STDIO_ENCODING
-    assert stream.errors == e2e._STDIO_ERRORS
-
-
-def test_ensure_utf8_stdio_leaves_other_platforms_untouched() -> None:
-    stream = _legacy_stream()
-    e2e._ensure_utf8_stdio([stream], platform=_NON_WINDOWS_PLATFORM)
-    assert stream.encoding == _LEGACY_CONSOLE_CODEC
-
-
-def test_ensure_utf8_stdio_skips_streams_without_reconfigure() -> None:
-    """An already-wrapped stream (no ``reconfigure``) is skipped, not crashed on."""
-    e2e._ensure_utf8_stdio([object()], platform=e2e._WINDOWS_PLATFORM)
 
 
 # ── L-T1: loop sentinel instruction (2026-10-07 live E2E) ─────────────────────

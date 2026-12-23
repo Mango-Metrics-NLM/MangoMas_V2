@@ -11,29 +11,40 @@ this repo provisions no GCP resources (ADR-0001).
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 
 import pytest
 import yaml
 from pydantic import BaseModel
 
 from mangomas.config import Settings
-from tests.deploy import _workflows
+from tests.deploy import _makefile, _manifest, _workflows
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _DEPLOY = _REPO_ROOT / "deploy"
-_SERVICE_YAML = _DEPLOY / "service.yaml"
+_SERVICE_YAML = _manifest.SERVICE_YAML
 _README = _DEPLOY / "README.md"
 _DEPLOY_WORKFLOW = _REPO_ROOT / ".github" / "workflows" / "deploy.yml"
 
-_HEALTHZ_PATH = "/healthz"
-_READYZ_PATH = "/readyz"
+# Cloud Run probes + external smoke prefer non-z paths (known-issues: avoid
+# paths ending in z). /healthz and /readyz remain FastAPI aliases only.
+_LIVENESS_PROBE_PATH = "/health"
+_READINESS_PROBE_PATH = "/ready"
+_SMOKE_LIVENESS_PATH = "/health"
+_SMOKE_READY_PATH = "/ready"
 
 # ── spec-0024: the workflow must consume the manifest, not just ship it ───────
-# The repo-relative path the workflow's run: bodies must reference; asserted
-# equal to the real file below so a rename on either side breaks the tie.
+# Since ADR-0036 the workflow renders the manifest through `make deploy-render`,
+# which reads the base manifest path from the environment registry. The tie is
+# therefore a chain: a run: body invokes the render target, the Makefile points
+# that target at the registry, and the registry's base_manifest is the very
+# file this suite validates. Breaking any link fails below.
 _MANIFEST_WORKFLOW_REF = "deploy/service.yaml"
+_RENDER_TARGET_COMMAND = "make deploy-render"
+_APPLY_TARGET_COMMAND = "make deploy-apply"
+_REGISTRY = _DEPLOY / "environments.yaml"
 # The full-manifest application command; its image-only predecessor is banned.
 _MANIFEST_APPLY_COMMAND = "gcloud run services replace"
 _IMAGE_ONLY_DEPLOY_COMMAND = "gcloud run deploy"
@@ -52,11 +63,9 @@ def _deploy_run_bodies() -> list[str]:
 
 
 def _service_container() -> dict[str, Any]:
-    doc = yaml.safe_load(_SERVICE_YAML.read_text(encoding="utf-8"))
+    doc = _manifest.base_manifest(_SERVICE_YAML)
     assert doc["kind"] == "Service"
-    containers = doc["spec"]["template"]["spec"]["containers"]
-    assert len(containers) == 1, "expected exactly one container"
-    return cast("dict[str, Any]", containers[0])
+    return _manifest.container(doc)
 
 
 def test_service_yaml_is_valid_yaml() -> None:
@@ -66,8 +75,8 @@ def test_service_yaml_is_valid_yaml() -> None:
 
 def test_service_yaml_has_liveness_and_readiness_probes() -> None:
     container = _service_container()
-    assert container["livenessProbe"]["httpGet"]["path"] == _HEALTHZ_PATH
-    assert container["readinessProbe"]["httpGet"]["path"] == _READYZ_PATH
+    assert container["livenessProbe"]["httpGet"]["path"] == _LIVENESS_PROBE_PATH
+    assert container["readinessProbe"]["httpGet"]["path"] == _READINESS_PROBE_PATH
 
 
 def test_service_yaml_uses_secret_ref_not_literal_secret() -> None:
@@ -104,23 +113,48 @@ def test_deploy_workflow_is_valid_yaml() -> None:
 def test_deploy_workflow_applies_the_service_manifest() -> None:
     """spec-0024: the manifest must be applied, not merely documented.
 
-    Both directions of the tie: some ``run:`` body names the manifest path and
-    applies it with the full-manifest command, AND the referenced path is the
-    very file the rest of this suite validates — so renaming either the file
-    or the workflow reference fails here rather than at deploy time.
+    Every link of the chain from the workflow to ``deploy/service.yaml`` is
+    asserted, so renaming the file, the registry, a Make variable or a target
+    fails here rather than at deploy time — including the file ``deploy-render``
+    writes being the very file ``deploy-apply`` applies (one variable owns it).
     """
     bodies = _deploy_run_bodies()
     assert bodies, "deploy.yml has no run: steps — has the workflow been emptied?"
-    referencing = [b for b in bodies if _MANIFEST_WORKFLOW_REF in b]
-    assert referencing, f"no deploy.yml run: body references {_MANIFEST_WORKFLOW_REF!r}"
-    assert any(_MANIFEST_APPLY_COMMAND in b for b in bodies), (
-        f"deploy.yml never runs {_MANIFEST_APPLY_COMMAND!r}; the manifest's env vars, "
+    for command in (_RENDER_TARGET_COMMAND, _APPLY_TARGET_COMMAND):
+        assert any(command in b for b in bodies), f"no deploy.yml run: body calls {command!r}"
+    render, apply = _makefile.target_body("deploy-render"), _makefile.target_body("deploy-apply")
+    assert _MANIFEST_APPLY_COMMAND in apply, (
+        f"deploy-apply never runs {_MANIFEST_APPLY_COMMAND!r}; the manifest's env vars, "
         "secretKeyRefs, probes, limits and autoscaling bounds would not reach Cloud Run"
     )
-    # The tie's other direction: the path the workflow consumes is the real
-    # manifest, not a lookalike.
+    assert '--output "$(RENDERED_MANIFEST)"' in render
+    assert '"$(RENDERED_MANIFEST)"' in apply
+    assert all("RENDERED_MANIFEST=" not in b for b in bodies), (
+        "deploy.yml overrides RENDERED_MANIFEST; the Makefile is its one owner"
+    )
+    registry_ref = _REGISTRY.relative_to(_REPO_ROOT).as_posix()
+    assert _makefile.variable("DEPLOY_REGISTRY") == registry_ref
+    assert "$(DEPLOY_REGISTRY)" in render
+    registry = yaml.safe_load(_REGISTRY.read_text(encoding="utf-8"))
+    assert registry["defaults"]["base_manifest"] == _MANIFEST_WORKFLOW_REF
     assert _SERVICE_YAML.relative_to(_REPO_ROOT).as_posix() == _MANIFEST_WORKFLOW_REF
     assert _SERVICE_YAML.is_file()
+
+
+def test_deploy_recipes_read_values_from_the_environment() -> None:
+    """Security review finding: a make expansion splices a value into recipe text."""
+    for target in ("deploy-render", "deploy-apply"):
+        body = _makefile.target_body(target)
+        for name in ("ENVIRONMENT", "IMAGE", "REGION"):
+            assert f"$({name})" not in body, f"{target} expands $({name}) into the recipe"
+
+
+def test_deploy_pins_the_image_by_digest() -> None:
+    """The manifest must carry the immutable digest, not a movable tag."""
+    build = [b for b in _deploy_run_bodies() if "docker build" in b]
+    assert len(build) == 1
+    assert "fully_qualified_digest" in build[0]
+    assert 'echo "IMAGE=$IMAGE" >> "$GITHUB_ENV"' in build[0]
 
 
 def test_deploy_workflow_dropped_the_image_only_deploy() -> None:
@@ -132,22 +166,40 @@ def test_deploy_workflow_dropped_the_image_only_deploy() -> None:
     *alongside* the manifest application still fails.
     """
     offenders = [b for b in _deploy_run_bodies() if _IMAGE_ONLY_DEPLOY_COMMAND in b]
+    offenders += [
+        target
+        for target in ("deploy-render", "deploy-apply")
+        if _IMAGE_ONLY_DEPLOY_COMMAND in _makefile.target_body(target)
+    ]
     assert offenders == []
 
 
 def test_deploy_workflow_smoke_probes_health_and_ready() -> None:
     """spec-0024: a deploy that reports success must have answered 200 twice.
 
-    One step must probe both ``/healthz`` and ``/readyz``, authenticate with
+    One step must probe both ``/health`` and ``/ready``, authenticate with
     an identity token (the service is private — no allUsers invoker binding —
     so an anonymous probe proves nothing), and use ``curl -f`` so any non-2xx
-    fails the job.
+    fails the job. Paths ending in ``z`` are banned (Cloud Run known-issues).
     """
-    smoke = [b for b in _deploy_run_bodies() if _HEALTHZ_PATH in b and _READYZ_PATH in b]
+    smoke = [
+        b for b in _deploy_run_bodies() if _SMOKE_LIVENESS_PATH in b and _SMOKE_READY_PATH in b
+    ]
     assert len(smoke) == 1, f"expected exactly one smoke step probing both paths: {smoke!r}"
     body = smoke[0]
     assert _SMOKE_AUTH_COMMAND in body, "smoke probe must send an identity token"
+    assert "--impersonate-service-account=" in body, (
+        "WIF cannot mint an ID token directly — smoke must impersonate the deploy SA"
+    )
+    assert "DEPLOY_SERVICE_ACCOUNT" in body or "GCP_DEPLOY_SERVICE_ACCOUNT" in body
+    assert "--audiences=" in body, "Cloud Run ID tokens must set --audiences to the service URL"
     assert _SMOKE_CURL_COMMAND in body, "smoke probe must fail the job on non-200 (curl -f)"
+    assert re.search(r"for path in /health /ready\b", body), (
+        "smoke loop must probe /health then /ready"
+    )
+    assert not re.search(r"for path in[^\n]*/(?:healthz|readyz)", body), (
+        "external smoke must not probe Cloud Run reserved *z paths"
+    )
 
 
 def test_deploy_job_is_gated_by_the_verify_job() -> None:
@@ -159,7 +211,9 @@ def test_deploy_job_is_gated_by_the_verify_job() -> None:
     Makefile.
     """
     jobs = _workflows.jobs(_DEPLOY_WORKFLOW.name)
-    assert jobs["deploy"]["needs"] == "verify"
+    # `plan` joined in ADR-0036 (the deploy job reads its outputs); `verify`
+    # must still gate every deploy.
+    assert set(jobs["deploy"]["needs"]) == {"plan", "verify"}
     verify_commands = [
         step["run"]
         for step in jobs["verify"]["steps"]
@@ -167,7 +221,20 @@ def test_deploy_job_is_gated_by_the_verify_job() -> None:
         and str(step["run"]).strip() not in {'pip install -e ".[dev]"', "make install"}
         and not str(step["run"]).startswith("pip install")
     ]
-    assert verify_commands == ["make test", "make coverage", "make contracts-coverage"]
+    # The offline half of ci.yml's `lint` job precedes the test gate (same
+    # order as test_ci_make_parity.py pins for CI); `protected-paths` is out of
+    # scope here because a release has no base ref to diff against.
+    assert verify_commands == [
+        "make validate-config",
+        "make lint",
+        "make format-check",
+        "make frontmatter",
+        "make typecheck",
+        "make lint-imports",
+        "make test",
+        "make coverage",
+        "make contracts-coverage",
+    ]
 
 
 def test_deploy_workflow_uses_workload_identity_federation() -> None:
@@ -181,3 +248,14 @@ def test_deploy_workflow_uses_workload_identity_federation() -> None:
     # Guard against a committed key file / inline credentials.
     assert "credentials_json" not in raw
     assert "service_account_key" not in raw
+
+
+def test_validate_config_checks_the_deploy_registry() -> None:
+    """The offline registry check rides the existing `validate-config` CI step and gate."""
+    rule = _makefile.target_body("validate-config").splitlines()[0]
+    assert "deploy-validate" in rule.split("##")[0], (
+        "validate-config must depend on deploy-validate"
+    )
+    body = _makefile.target_body("deploy-validate")
+    assert "$(DEPLOY_SCRIPT)" in body and "validate" in body
+    assert "$(DEPLOY_REGISTRY)" in body

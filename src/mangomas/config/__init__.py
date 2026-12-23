@@ -45,7 +45,13 @@ from mangomas.config.agents import (
     DEFAULT_TOOL_MAX_STEPS as DEFAULT_TOOL_MAX_STEPS,
 )
 from mangomas.config.agents import (
+    DEFAULT_TOOL_TRACE_ARGUMENTS as DEFAULT_TOOL_TRACE_ARGUMENTS,
+)
+from mangomas.config.agents import (
     DEFAULT_VALIDATE_OUTPUT as DEFAULT_VALIDATE_OUTPUT,
+)
+from mangomas.config.agents import (
+    TOOL_TRACE_ARGUMENT_MODES as TOOL_TRACE_ARGUMENT_MODES,
 )
 from mangomas.config.agents import (
     AgentSettings as AgentSettings,
@@ -141,6 +147,24 @@ from mangomas.config.evaluation import (
     DEFAULT_EVAL_GATE_ENABLED as DEFAULT_EVAL_GATE_ENABLED,
 )
 from mangomas.config.evaluation import (
+    DEFAULT_EVAL_JUDGE_CALIBRATION_MAX_AGE_DAYS as DEFAULT_EVAL_JUDGE_CALIBRATION_MAX_AGE_DAYS,
+)
+from mangomas.config.evaluation import (
+    DEFAULT_EVAL_JUDGE_CALIBRATION_PATH as DEFAULT_EVAL_JUDGE_CALIBRATION_PATH,
+)
+from mangomas.config.evaluation import (
+    DEFAULT_EVAL_JUDGE_MIN_KAPPA as DEFAULT_EVAL_JUDGE_MIN_KAPPA,
+)
+from mangomas.config.evaluation import (
+    DEFAULT_EVAL_JUDGE_MIN_RHO as DEFAULT_EVAL_JUDGE_MIN_RHO,
+)
+from mangomas.config.evaluation import (
+    DEFAULT_EVAL_JUDGE_MIN_SAMPLE_SIZE as DEFAULT_EVAL_JUDGE_MIN_SAMPLE_SIZE,
+)
+from mangomas.config.evaluation import (
+    DEFAULT_EVAL_JUDGE_PROFILE as DEFAULT_EVAL_JUDGE_PROFILE,
+)
+from mangomas.config.evaluation import (
     DEFAULT_EVAL_MAX_MEAN_COST_USD as DEFAULT_EVAL_MAX_MEAN_COST_USD,
 )
 from mangomas.config.evaluation import (
@@ -151,6 +175,9 @@ from mangomas.config.evaluation import (
 )
 from mangomas.config.evaluation import (
     DEFAULT_EVAL_MIN_MEAN_SCORE as DEFAULT_EVAL_MIN_MEAN_SCORE,
+)
+from mangomas.config.evaluation import (
+    DEFAULT_EVAL_MIN_PASS_POW_K as DEFAULT_EVAL_MIN_PASS_POW_K,
 )
 from mangomas.config.evaluation import (
     DEFAULT_EVAL_MIN_PASS_RATE as DEFAULT_EVAL_MIN_PASS_RATE,
@@ -171,7 +198,13 @@ from mangomas.config.evaluation import (
     DEFAULT_EVAL_SINKS as DEFAULT_EVAL_SINKS,
 )
 from mangomas.config.evaluation import (
+    DEFAULT_EVAL_SLICE_KEY as DEFAULT_EVAL_SLICE_KEY,
+)
+from mangomas.config.evaluation import (
     DEFAULT_EVAL_TARGET as DEFAULT_EVAL_TARGET,
+)
+from mangomas.config.evaluation import (
+    DEFAULT_EVAL_TRIALS as DEFAULT_EVAL_TRIALS,
 )
 from mangomas.config.evaluation import (
     DEFAULT_EVAL_WEBHOOK_TIMEOUT_SECONDS as DEFAULT_EVAL_WEBHOOK_TIMEOUT_SECONDS,
@@ -184,6 +217,12 @@ from mangomas.config.evaluation import (
 )
 from mangomas.config.evaluation import (
     EVAL_COST_USD_METADATA_KEY as EVAL_COST_USD_METADATA_KEY,
+)
+from mangomas.config.evaluation import (
+    EVAL_USAGE_LLM_CALLS_KEY as EVAL_USAGE_LLM_CALLS_KEY,
+)
+from mangomas.config.evaluation import (
+    EVAL_USAGE_METADATA_KEY as EVAL_USAGE_METADATA_KEY,
 )
 from mangomas.config.evaluation import (
     EvalSettings as EvalSettings,
@@ -222,10 +261,22 @@ from mangomas.config.llm import (
     DEFAULT_LLM_PROVIDER as DEFAULT_LLM_PROVIDER,
 )
 from mangomas.config.llm import (
+    DEFAULT_LLM_PROVIDER_ALLOWLIST as DEFAULT_LLM_PROVIDER_ALLOWLIST,
+)
+from mangomas.config.llm import (
     DEFAULT_LLM_TEMPERATURE as DEFAULT_LLM_TEMPERATURE,
 )
 from mangomas.config.llm import (
     DEFAULT_LLM_TIMEOUT_SECONDS as DEFAULT_LLM_TIMEOUT_SECONDS,
+)
+from mangomas.config.llm import (
+    LLM_PROFILE_METADATA_KEY as LLM_PROFILE_METADATA_KEY,
+)
+from mangomas.config.llm import (
+    LLM_PROFILES_EXTRAS_KEY as LLM_PROFILES_EXTRAS_KEY,
+)
+from mangomas.config.llm import (
+    LLMProfileSettings as LLMProfileSettings,
 )
 from mangomas.config.llm import (
     LLMSettings as LLMSettings,
@@ -285,6 +336,9 @@ from mangomas.config.rag import (
     DEFAULT_VECTOR_ENABLED as DEFAULT_VECTOR_ENABLED,
 )
 from mangomas.config.rag import (
+    DEFAULT_VECTOR_MAX_TOP_K as DEFAULT_VECTOR_MAX_TOP_K,
+)
+from mangomas.config.rag import (
     DEFAULT_VECTOR_PERSIST_DIR as DEFAULT_VECTOR_PERSIST_DIR,
 )
 from mangomas.config.rag import (
@@ -301,6 +355,42 @@ from mangomas.config.rag import (
 )
 from mangomas.config.rag import (
     VectorSettings as VectorSettings,
+)
+from mangomas.config.repair import (
+    DEFAULT_REPAIR_ORACLE_BACKEND as DEFAULT_REPAIR_ORACLE_BACKEND,
+)
+from mangomas.config.repair import (
+    DEFAULT_REPAIR_ORACLE_IMAGE as DEFAULT_REPAIR_ORACLE_IMAGE,
+)
+from mangomas.config.repair import (
+    DEFAULT_REPAIR_ORACLE_ISOLATION as DEFAULT_REPAIR_ORACLE_ISOLATION,
+)
+from mangomas.config.repair import (
+    DEFAULT_REPAIR_ORACLE_MEMORY_LIMIT as DEFAULT_REPAIR_ORACLE_MEMORY_LIMIT,
+)
+from mangomas.config.repair import (
+    DEFAULT_REPAIR_ORACLE_PIDS_LIMIT as DEFAULT_REPAIR_ORACLE_PIDS_LIMIT,
+)
+from mangomas.config.repair import (
+    DEFAULT_REPAIR_ORACLE_PROBE_TIMEOUT_SECONDS as DEFAULT_REPAIR_ORACLE_PROBE_TIMEOUT_SECONDS,
+)
+from mangomas.config.repair import (
+    DEFAULT_REPAIR_ORACLE_TIMEOUT_SECONDS as DEFAULT_REPAIR_ORACLE_TIMEOUT_SECONDS,
+)
+from mangomas.config.repair import (
+    DEFAULT_REPAIR_WSL_DISTRO as DEFAULT_REPAIR_WSL_DISTRO,
+)
+from mangomas.config.repair import (
+    DEFAULT_REPAIR_WSL_PYTHON as DEFAULT_REPAIR_WSL_PYTHON,
+)
+from mangomas.config.repair import (
+    MIN_REPAIR_ORACLE_PIDS_LIMIT as MIN_REPAIR_ORACLE_PIDS_LIMIT,
+)
+from mangomas.config.repair import (
+    RepairSettings as RepairSettings,
+)
+from mangomas.config.repair import (
+    validate_cli_token as validate_cli_token,
 )
 from mangomas.config.secrets import (
     DEFAULT_GCP_SECRET_VERSION as DEFAULT_GCP_SECRET_VERSION,
@@ -454,17 +544,26 @@ __all__ = [
     "DEFAULT_EVAL_FAIL_FAST",
     "DEFAULT_EVAL_FAIL_ON_ERROR",
     "DEFAULT_EVAL_GATE_ENABLED",
+    "DEFAULT_EVAL_JUDGE_CALIBRATION_MAX_AGE_DAYS",
+    "DEFAULT_EVAL_JUDGE_CALIBRATION_PATH",
+    "DEFAULT_EVAL_JUDGE_MIN_KAPPA",
+    "DEFAULT_EVAL_JUDGE_MIN_RHO",
+    "DEFAULT_EVAL_JUDGE_MIN_SAMPLE_SIZE",
+    "DEFAULT_EVAL_JUDGE_PROFILE",
     "DEFAULT_EVAL_MAX_MEAN_COST_USD",
     "DEFAULT_EVAL_MAX_MEAN_SCORE_DROP",
     "DEFAULT_EVAL_MAX_PASS_RATE_DROP",
     "DEFAULT_EVAL_MIN_MEAN_SCORE",
+    "DEFAULT_EVAL_MIN_PASS_POW_K",
     "DEFAULT_EVAL_MIN_PASS_RATE",
     "DEFAULT_EVAL_OUTPUT_DIR",
     "DEFAULT_EVAL_PARALLELISM",
     "DEFAULT_EVAL_SCHEMA_VERSION",
     "DEFAULT_EVAL_SCORER",
     "DEFAULT_EVAL_SINKS",
+    "DEFAULT_EVAL_SLICE_KEY",
     "DEFAULT_EVAL_TARGET",
+    "DEFAULT_EVAL_TRIALS",
     "DEFAULT_EVAL_WEBHOOK_TIMEOUT_SECONDS",
     "DEFAULT_GCP_SECRETS_TIMEOUT_SECONDS",
     "DEFAULT_GCP_SECRET_VERSION",
@@ -478,6 +577,7 @@ __all__ = [
     "DEFAULT_LLM_BASE_URL",
     "DEFAULT_LLM_MODEL",
     "DEFAULT_LLM_PROVIDER",
+    "DEFAULT_LLM_PROVIDER_ALLOWLIST",
     "DEFAULT_LLM_TEMPERATURE",
     "DEFAULT_LLM_TIMEOUT_SECONDS",
     "DEFAULT_LOG_BODY_TRUNCATE",
@@ -490,6 +590,15 @@ __all__ = [
     "DEFAULT_MEMORY_PROVIDER",
     "DEFAULT_RAG_CHUNK_OVERLAP",
     "DEFAULT_RAG_CHUNK_WORDS",
+    "DEFAULT_REPAIR_ORACLE_BACKEND",
+    "DEFAULT_REPAIR_ORACLE_IMAGE",
+    "DEFAULT_REPAIR_ORACLE_ISOLATION",
+    "DEFAULT_REPAIR_ORACLE_MEMORY_LIMIT",
+    "DEFAULT_REPAIR_ORACLE_PIDS_LIMIT",
+    "DEFAULT_REPAIR_ORACLE_PROBE_TIMEOUT_SECONDS",
+    "DEFAULT_REPAIR_ORACLE_TIMEOUT_SECONDS",
+    "DEFAULT_REPAIR_WSL_DISTRO",
+    "DEFAULT_REPAIR_WSL_PYTHON",
     "DEFAULT_SECRETS_PROVIDER",
     "DEFAULT_SECRETS_STRICT",
     "DEFAULT_SIGNAL_DIR",
@@ -509,9 +618,11 @@ __all__ = [
     "DEFAULT_TENANCY_ENABLED",
     "DEFAULT_TENANCY_HEADER",
     "DEFAULT_TOOL_MAX_STEPS",
+    "DEFAULT_TOOL_TRACE_ARGUMENTS",
     "DEFAULT_VALIDATE_OUTPUT",
     "DEFAULT_VECTOR_COLLECTION",
     "DEFAULT_VECTOR_ENABLED",
+    "DEFAULT_VECTOR_MAX_TOP_K",
     "DEFAULT_VECTOR_PERSIST_DIR",
     "DEFAULT_VECTOR_PROVIDER",
     "DEFAULT_VECTOR_TOP_K",
@@ -524,7 +635,13 @@ __all__ = [
     "EVAL_COST_INPUT_TOKENS_METADATA_KEY",
     "EVAL_COST_OUTPUT_TOKENS_METADATA_KEY",
     "EVAL_COST_USD_METADATA_KEY",
+    "EVAL_USAGE_LLM_CALLS_KEY",
+    "EVAL_USAGE_METADATA_KEY",
+    "LLM_PROFILES_EXTRAS_KEY",
+    "LLM_PROFILE_METADATA_KEY",
     "MAX_SIGNAL_TTL_SECONDS",
+    "MIN_REPAIR_ORACLE_PIDS_LIMIT",
+    "TOOL_TRACE_ARGUMENT_MODES",
     "APISettings",
     "AgentSettings",
     "AuthSettings",
@@ -532,11 +649,13 @@ __all__ = [
     "EmbeddingSettings",
     "EvalSettings",
     "HarnessSettings",
+    "LLMProfileSettings",
     "LLMSettings",
     "LogSettings",
     "LoopSettings",
     "MemorySettings",
     "RagSettings",
+    "RepairSettings",
     "SecretsSettings",
     "Settings",
     "SignalSettings",
@@ -546,4 +665,5 @@ __all__ = [
     "WorkflowSettings",
     "get_settings",
     "policy_snapshot_hash_for",
+    "validate_cli_token",
 ]

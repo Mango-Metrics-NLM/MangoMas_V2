@@ -16,6 +16,9 @@ from datetime import UTC, datetime
 from typing import Any
 
 import pytest
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
 from mangomas.adapters.storage import postgres as postgres_module
 from mangomas.adapters.storage._schema import (
@@ -23,6 +26,7 @@ from mangomas.adapters.storage._schema import (
     TURN_SELECT_COLUMNS,
     TurnStatus,
 )
+from mangomas.adapters.storage._url import dsn_host
 from mangomas.adapters.storage.postgres import (
     _PG_RECORD_MIGRATIONS,
     _PG_SCHEMA,
@@ -41,6 +45,14 @@ from tests.constants import TENANT_A
 #: Logger name the adapter emits under — derived, never restated, so a module
 #: move cannot leave these assertions silently matching nothing.
 _PG_LOGGER = postgres_module.__name__
+
+
+def test_dsn_host_is_the_shared_url_helper() -> None:
+    """The adapter and composition/storage.py must redact the DSN the same way."""
+    assert _dsn_host is dsn_host
+    assert dsn_host("postgresql://u:p@h:5432/db") == "h"
+    assert dsn_host("not a url") is None
+
 
 # ── _normalise_dsn ────────────────────────────────────────────────────────────
 
@@ -360,7 +372,7 @@ async def test_save_failed_turn_translates_postgres_error() -> None:
             "bot", _make_request(), error_code="llm_timeout", error="upstream slow"
         )
 
-    assert exc_info.value.__cause__ is pg_err
+    assert exc_info.value.__cause__ is None
 
 
 # ── save_turn ─────────────────────────────────────────────────────────────────
@@ -390,7 +402,7 @@ async def test_save_turn_translates_postgres_error() -> None:
     with pytest.raises(PersistenceError, match="Failed to persist turn") as exc_info:
         await repo.save_turn("bot", _make_request(), _make_response())
 
-    assert exc_info.value.__cause__ is pg_err
+    assert exc_info.value.__cause__ is None
     assert "PostgresError" in exc_info.value.detail
 
 
@@ -482,7 +494,7 @@ async def test_list_turns_translates_postgres_error() -> None:
     with pytest.raises(PersistenceError, match="Failed to list turns") as exc_info:
         await repo.list_turns()
 
-    assert exc_info.value.__cause__ is pg_err
+    assert exc_info.value.__cause__ is None
 
 
 # ── aclose with live pool ────────────────────────────────────────────────────
@@ -533,6 +545,51 @@ def test_close_idempotent_after_terminate() -> None:
     repo.close()
     repo.close()  # second call — pool is None, should no-op
     assert repo._pool is None
+
+
+def test_terminate_quietly_logs_a_raising_terminate_and_never_propagates(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A pool whose ``terminate()`` raises is logged by exception *type* only.
+
+    This runs from ``close()`` at process exit and from the bootstrap failure
+    path, both of which are already unwinding; a second exception there would
+    mask the first. The DSN never reaches the record — only ``dsn_host``.
+    """
+    repo = PostgresRepository(_make_cfg())
+
+    class _ExplodingPool:
+        def terminate(self) -> None:
+            raise RuntimeError("socket already gone")
+
+    with caplog.at_level(logging.WARNING, logger=postgres_module.__name__):
+        repo._terminate_quietly(_ExplodingPool())
+    record = next(r for r in caplog.records if "terminate raised" in r.getMessage())
+    assert getattr(record, "error", None) == "RuntimeError"
+    assert "socket already gone" not in caplog.text
+
+
+async def test_ensure_pool_returns_the_pool_another_waiter_published() -> None:
+    """The second check under the lock is a real gate, not a copy of the first.
+
+    Two concurrent first calls both pass the unlocked ``_pool is None`` test;
+    the one that acquires the lock second must find the winner's pool and
+    return it instead of building (and leaking) a duplicate. The race is
+    reproduced with a lock whose acquisition publishes a pool — what the
+    winner does just before releasing.
+    """
+    repo = PostgresRepository(_make_cfg())
+    published = FakePool()
+
+    class _WinnerFinishedFirst:
+        async def __aenter__(self) -> None:
+            repo._pool = published  # FakePool duck-types asyncpg.Pool
+
+        async def __aexit__(self, *exc: object) -> None:
+            return None
+
+    repo._init_lock = _WinnerFinishedFirst()  # type: ignore[assignment]
+    assert await repo._ensure_pool() is published
 
 
 # ── jsonb row-shape parity with SQLite (regression) ───────────────────────────
@@ -837,7 +894,7 @@ async def test_save_turn_wraps_pool_creation_failure(
     with pytest.raises(PersistenceError, match="Failed to persist turn") as info:
         await repo.save_turn("bot", _make_request(), _make_response())
 
-    assert info.value.__cause__ is exc
+    assert info.value.__cause__ is None
     assert type(exc).__name__ in info.value.detail
 
 
@@ -854,7 +911,7 @@ async def test_list_turns_wraps_pool_creation_failure(
     with pytest.raises(PersistenceError, match="Failed to list turns") as info:
         await repo.list_turns()
 
-    assert info.value.__cause__ is exc
+    assert info.value.__cause__ is None
 
 
 @_requires_asyncpg
@@ -875,7 +932,7 @@ async def test_save_turn_wraps_non_postgres_error_during_query(
     with pytest.raises(PersistenceError, match="Failed to persist turn") as info:
         await repo.save_turn("bot", _make_request(), _make_response())
 
-    assert info.value.__cause__ is exc
+    assert info.value.__cause__ is None
 
 
 @_requires_asyncpg
@@ -892,7 +949,7 @@ async def test_list_turns_wraps_non_postgres_error_during_query(
     with pytest.raises(PersistenceError, match="Failed to list turns") as info:
         await repo.list_turns()
 
-    assert info.value.__cause__ is exc
+    assert info.value.__cause__ is None
 
 
 @_requires_asyncpg
@@ -931,6 +988,9 @@ async def test_auth_failure_message_never_reaches_the_public_error_message(
 
     assert str(info.value) == "Failed to list turns"
     assert "password authentication failed" not in str(info.value)
+    assert info.value.detail == "InvalidPasswordError"
+    assert "password authentication failed" not in info.value.detail
+    assert "app_user" not in info.value.detail
 
 
 # ── Tenancy stays correct through the rebuilt paths ──────────────────────────
@@ -1057,11 +1117,57 @@ async def test_failure_logs_record_only_the_exception_type(
 
     with (
         caplog.at_level(logging.DEBUG, logger=_PG_LOGGER),
-        pytest.raises(PersistenceError),
+        pytest.raises(PersistenceError) as exc_info,
     ):
         await repo.save_turn("bot", _make_request(), _make_response())
 
+    assert exc_info.value.detail == type(exc).__name__
+    assert str(exc) not in exc_info.value.detail
+    assert _DSN_PASSWORD not in exc_info.value.detail
     blob = _log_blob(caplog)
     assert str(exc) not in blob, "the raw driver message reached the logs"
     assert _DSN_PASSWORD not in blob
     assert any(getattr(r, "error", None) == type(exc).__name__ for r in caplog.records)
+
+
+@_requires_asyncpg
+@pytest.mark.parametrize("kind", ["bad_credentials", "connection_refused"])
+async def test_failure_does_not_leak_driver_message_into_otel_span(
+    monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    """Suppressing ``__cause__`` keeps OTel span exception events free of DSN/password text."""
+    exc = _driver_failure(kind)
+    _patch_create_pool(monkeypatch, RecordingCreatePool(side_effect=exc))
+    repo = PostgresRepository(DBSettings(provider="postgres", url=_SECRET_DSN))
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    tracer = provider.get_tracer(__name__)
+
+    try:
+        with (
+            pytest.raises(PersistenceError) as exc_info,
+            tracer.start_as_current_span("pg.save_turn"),
+        ):
+            await repo.save_turn("bot", _make_request(), _make_response())
+        assert exc_info.value.__cause__ is None
+        assert exc_info.value.detail == type(exc).__name__
+
+        spans = exporter.get_finished_spans()
+        assert spans
+        event_text = json.dumps(
+            [
+                {
+                    "name": event.name,
+                    "attrs": dict(event.attributes or {}),
+                }
+                for span in spans
+                for event in span.events
+            ],
+            default=str,
+        )
+        assert _DSN_PASSWORD not in event_text
+        assert str(exc) not in event_text
+        assert "PersistenceError" in event_text
+    finally:
+        provider.shutdown()

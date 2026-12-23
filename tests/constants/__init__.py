@@ -16,6 +16,7 @@ from tests.constants.cli import EXPECTED_CLI_COMMANDS as EXPECTED_CLI_COMMANDS
 from tests.constants.cli import EXPECTED_CLI_HELP_ORDER as EXPECTED_CLI_HELP_ORDER
 from tests.constants.cli import EXPECTED_CLI_PARAMS as EXPECTED_CLI_PARAMS
 from tests.constants.cli import EXPECTED_CLI_ROOT_COMMANDS as EXPECTED_CLI_ROOT_COMMANDS
+from tests.constants.config import DEFAULT_API_HISTORY_MAX_LIMIT as DEFAULT_API_HISTORY_MAX_LIMIT
 from tests.constants.config import DEFAULT_EMBEDDINGS_BATCH_SIZE as DEFAULT_EMBEDDINGS_BATCH_SIZE
 from tests.constants.config import DEFAULT_EMBEDDINGS_DEVICE as DEFAULT_EMBEDDINGS_DEVICE
 from tests.constants.config import DEFAULT_EMBEDDINGS_MODEL as DEFAULT_EMBEDDINGS_MODEL
@@ -30,14 +31,45 @@ from tests.constants.config import (
 from tests.constants.config import (
     DEFAULT_EVAL_COST_USD_PER_1K_OUTPUT_TOKENS as DEFAULT_EVAL_COST_USD_PER_1K_OUTPUT_TOKENS,
 )
+from tests.constants.config import (
+    DEFAULT_EVAL_JUDGE_CALIBRATION_MAX_AGE_DAYS as DEFAULT_EVAL_JUDGE_CALIBRATION_MAX_AGE_DAYS,
+)
+from tests.constants.config import DEFAULT_EVAL_JUDGE_MIN_KAPPA as DEFAULT_EVAL_JUDGE_MIN_KAPPA
+from tests.constants.config import DEFAULT_EVAL_JUDGE_MIN_RHO as DEFAULT_EVAL_JUDGE_MIN_RHO
+from tests.constants.config import (
+    DEFAULT_EVAL_JUDGE_MIN_SAMPLE_SIZE as DEFAULT_EVAL_JUDGE_MIN_SAMPLE_SIZE,
+)
 from tests.constants.config import DEFAULT_EVAL_MAX_MEAN_COST_USD as DEFAULT_EVAL_MAX_MEAN_COST_USD
+from tests.constants.config import DEFAULT_EVAL_TRIALS as DEFAULT_EVAL_TRIALS
 from tests.constants.config import DEFAULT_LLM_ALLOWED_MODELS as DEFAULT_LLM_ALLOWED_MODELS
 from tests.constants.config import DEFAULT_LLM_BASE_URL as DEFAULT_LLM_BASE_URL
 from tests.constants.config import DEFAULT_LLM_MODEL as DEFAULT_LLM_MODEL
+from tests.constants.config import (
+    DEFAULT_LLM_PROVIDER_ALLOWLIST as DEFAULT_LLM_PROVIDER_ALLOWLIST,
+)
 from tests.constants.config import DEFAULT_LOOP_MAX_STEPS as DEFAULT_LOOP_MAX_STEPS
 from tests.constants.config import DEFAULT_LOOP_STEP_TIMEOUT as DEFAULT_LOOP_STEP_TIMEOUT
 from tests.constants.config import DEFAULT_RAG_CHUNK_OVERLAP as DEFAULT_RAG_CHUNK_OVERLAP
 from tests.constants.config import DEFAULT_RAG_CHUNK_WORDS as DEFAULT_RAG_CHUNK_WORDS
+from tests.constants.config import DEFAULT_REPAIR_ORACLE_BACKEND as DEFAULT_REPAIR_ORACLE_BACKEND
+from tests.constants.config import DEFAULT_REPAIR_ORACLE_IMAGE as DEFAULT_REPAIR_ORACLE_IMAGE
+from tests.constants.config import (
+    DEFAULT_REPAIR_ORACLE_ISOLATION as DEFAULT_REPAIR_ORACLE_ISOLATION,
+)
+from tests.constants.config import (
+    DEFAULT_REPAIR_ORACLE_MEMORY_LIMIT as DEFAULT_REPAIR_ORACLE_MEMORY_LIMIT,
+)
+from tests.constants.config import (
+    DEFAULT_REPAIR_ORACLE_PIDS_LIMIT as DEFAULT_REPAIR_ORACLE_PIDS_LIMIT,
+)
+from tests.constants.config import (
+    DEFAULT_REPAIR_ORACLE_PROBE_TIMEOUT_SECONDS as DEFAULT_REPAIR_ORACLE_PROBE_TIMEOUT_SECONDS,
+)
+from tests.constants.config import (
+    DEFAULT_REPAIR_ORACLE_TIMEOUT_SECONDS as DEFAULT_REPAIR_ORACLE_TIMEOUT_SECONDS,
+)
+from tests.constants.config import DEFAULT_REPAIR_WSL_DISTRO as DEFAULT_REPAIR_WSL_DISTRO
+from tests.constants.config import DEFAULT_REPAIR_WSL_PYTHON as DEFAULT_REPAIR_WSL_PYTHON
 from tests.constants.config import DEFAULT_SIGNAL_DIR as DEFAULT_SIGNAL_DIR
 from tests.constants.config import DEFAULT_SIGNAL_ENABLED as DEFAULT_SIGNAL_ENABLED
 from tests.constants.config import DEFAULT_SIGNAL_GENAI_SPANS as DEFAULT_SIGNAL_GENAI_SPANS
@@ -56,6 +88,7 @@ from tests.constants.config import (
     DEFAULT_SUMMARIZE_HISTORY_LIMIT as DEFAULT_SUMMARIZE_HISTORY_LIMIT,
 )
 from tests.constants.config import DEFAULT_VECTOR_COLLECTION as DEFAULT_VECTOR_COLLECTION
+from tests.constants.config import DEFAULT_VECTOR_MAX_TOP_K as DEFAULT_VECTOR_MAX_TOP_K
 from tests.constants.config import DEFAULT_VECTOR_PERSIST_DIR as DEFAULT_VECTOR_PERSIST_DIR
 from tests.constants.config import DEFAULT_VECTOR_PROVIDER as DEFAULT_VECTOR_PROVIDER
 from tests.constants.config import DEFAULT_VECTOR_TOP_K as DEFAULT_VECTOR_TOP_K
@@ -69,7 +102,10 @@ from tests.constants.config import (
     EVAL_COST_OUTPUT_TOKENS_METADATA_KEY as EVAL_COST_OUTPUT_TOKENS_METADATA_KEY,
 )
 from tests.constants.config import EVAL_COST_USD_METADATA_KEY as EVAL_COST_USD_METADATA_KEY
+from tests.constants.config import EVAL_USAGE_LLM_CALLS_KEY as EVAL_USAGE_LLM_CALLS_KEY
+from tests.constants.config import EVAL_USAGE_METADATA_KEY as EVAL_USAGE_METADATA_KEY
 from tests.constants.config import MAX_SIGNAL_TTL_SECONDS as MAX_SIGNAL_TTL_SECONDS
+from tests.constants.config import MIN_REPAIR_ORACLE_PIDS_LIMIT as MIN_REPAIR_ORACLE_PIDS_LIMIT
 from tests.constants.corpus import ADOPTED_MCP_SERVERS as ADOPTED_MCP_SERVERS
 from tests.constants.corpus import AGENT_DESCRIPTION_MAX_CHARS as AGENT_DESCRIPTION_MAX_CHARS
 from tests.constants.corpus import AGENT_SECTION_HEADINGS as AGENT_SECTION_HEADINGS
@@ -78,6 +114,7 @@ from tests.constants.corpus import AGENT_SLUG_PREFIX as AGENT_SLUG_PREFIX
 from tests.constants.corpus import AGENT_TRIGGER_PHRASE_PATTERN as AGENT_TRIGGER_PHRASE_PATTERN
 from tests.constants.corpus import ALLOWLISTED_MODEL as ALLOWLISTED_MODEL
 from tests.constants.corpus import ANCHORED_RULE_PATH_PREFIX as ANCHORED_RULE_PATH_PREFIX
+from tests.constants.corpus import BASH_CAPABLE_AGENT_SLUGS as BASH_CAPABLE_AGENT_SLUGS
 from tests.constants.corpus import BASH_RULE_PREFIX as BASH_RULE_PREFIX
 from tests.constants.corpus import BASH_RULE_WILDCARD_SUFFIX as BASH_RULE_WILDCARD_SUFFIX
 from tests.constants.corpus import CLAUDE_AGENTS_DIR_RELPATH as CLAUDE_AGENTS_DIR_RELPATH
@@ -88,6 +125,7 @@ from tests.constants.corpus import CLAUDE_SETTINGS_RELPATH as CLAUDE_SETTINGS_RE
 from tests.constants.corpus import CLAUDE_SKILLS_DIR_RELPATH as CLAUDE_SKILLS_DIR_RELPATH
 from tests.constants.corpus import CORPUS_DOC_RELPATHS as CORPUS_DOC_RELPATHS
 from tests.constants.corpus import CREDENTIALED_MCP_SERVERS as CREDENTIALED_MCP_SERVERS
+from tests.constants.corpus import CROSS_CUTTING_SKILL_SLUGS as CROSS_CUTTING_SKILL_SLUGS
 from tests.constants.corpus import DECISION_RECORD_DIRS as DECISION_RECORD_DIRS
 from tests.constants.corpus import (
     DECISION_RECORD_UNNUMBERED_STEMS as DECISION_RECORD_UNNUMBERED_STEMS,
@@ -96,6 +134,7 @@ from tests.constants.corpus import ENV_FLAG_OFF as ENV_FLAG_OFF
 from tests.constants.corpus import ENV_FLAG_ON as ENV_FLAG_ON
 from tests.constants.corpus import ENV_INTERPOLATION_PREFIX as ENV_INTERPOLATION_PREFIX
 from tests.constants.corpus import EXPECTED_AGENT_SLUGS as EXPECTED_AGENT_SLUGS
+from tests.constants.corpus import EXPECTED_ALLOW_RULES as EXPECTED_ALLOW_RULES
 from tests.constants.corpus import EXPECTED_DENY_RULES as EXPECTED_DENY_RULES
 from tests.constants.corpus import EXPECTED_SKILL_SLUGS as EXPECTED_SKILL_SLUGS
 from tests.constants.corpus import HARNESS_CONFIG_AUDIT_MODE_ENV as HARNESS_CONFIG_AUDIT_MODE_ENV
@@ -107,6 +146,10 @@ from tests.constants.corpus import LEGACY_AGENT_FIELDS as LEGACY_AGENT_FIELDS
 from tests.constants.corpus import LIVE_CORPUS_COUNT_DOCS as LIVE_CORPUS_COUNT_DOCS
 from tests.constants.corpus import LLM_ALLOWED_MODELS_ENV as LLM_ALLOWED_MODELS_ENV
 from tests.constants.corpus import LLM_MODEL_ENV as LLM_MODEL_ENV
+from tests.constants.corpus import LLM_PROFILE_MODEL_ENV as LLM_PROFILE_MODEL_ENV
+from tests.constants.corpus import LLM_PROFILE_PROVIDER_ENV as LLM_PROFILE_PROVIDER_ENV
+from tests.constants.corpus import LLM_PROVIDER_ALLOWLIST_ENV as LLM_PROVIDER_ALLOWLIST_ENV
+from tests.constants.corpus import LLM_TEMPERATURE_ENV as LLM_TEMPERATURE_ENV
 from tests.constants.corpus import (
     MALFORMED_AGENT_FRONTMATTER_MISSING_TOOLS as MALFORMED_AGENT_FRONTMATTER_MISSING_TOOLS,
 )
@@ -166,6 +209,7 @@ from tests.constants.corpus import (
 from tests.constants.corpus import SKILL_UNMAPPED_AGENT_SLUGS as SKILL_UNMAPPED_AGENT_SLUGS
 from tests.constants.corpus import SPELLED_NUMBERS as SPELLED_NUMBERS
 from tests.constants.corpus import SUBSET_COUNT_CLAIMS as SUBSET_COUNT_CLAIMS
+from tests.constants.corpus import UNOWNED_SCRIPT_ENTRY_POINTS as UNOWNED_SCRIPT_ENTRY_POINTS
 from tests.constants.corpus import UNOWNED_SOURCE_SURFACES as UNOWNED_SOURCE_SURFACES
 from tests.constants.corpus import VALID_AGENT_FRONTMATTER as VALID_AGENT_FRONTMATTER
 from tests.constants.corpus import VALID_AGENT_TOOL_TOKENS as VALID_AGENT_TOOL_TOKENS
@@ -184,6 +228,9 @@ from tests.constants.fixtures import AUTH_SECRET_REF_ENV as AUTH_SECRET_REF_ENV
 from tests.constants.fixtures import AUTH_TOKEN as AUTH_TOKEN
 from tests.constants.fixtures import BACKPRESSURE_MAX_BODY_BYTES as BACKPRESSURE_MAX_BODY_BYTES
 from tests.constants.fixtures import BACKPRESSURE_MAX_CONCURRENT as BACKPRESSURE_MAX_CONCURRENT
+from tests.constants.fixtures import CI_ENV as CI_ENV
+from tests.constants.fixtures import DEEP_JSON_NESTING_DEPTH as DEEP_JSON_NESTING_DEPTH
+from tests.constants.fixtures import DEEP_NESTED_JSON as DEEP_NESTED_JSON
 from tests.constants.fixtures import DEFAULT_AGENT_NAME as DEFAULT_AGENT_NAME
 from tests.constants.fixtures import DEFAULT_TOOL_NAME as DEFAULT_TOOL_NAME
 from tests.constants.fixtures import DEFAULT_TOOL_RESULT as DEFAULT_TOOL_RESULT
@@ -218,8 +265,12 @@ from tests.constants.fixtures import FAKE_PLUGIN_SINK_NAME as FAKE_PLUGIN_SINK_N
 from tests.constants.fixtures import FAKE_SINK_NAME as FAKE_SINK_NAME
 from tests.constants.fixtures import GCP_SECRETS_PROJECT_ENV as GCP_SECRETS_PROJECT_ENV
 from tests.constants.fixtures import GCP_SECRETS_SECRET_NAME_ENV as GCP_SECRETS_SECRET_NAME_ENV
+from tests.constants.fixtures import HYPOTHESIS_PROFILE_CI as HYPOTHESIS_PROFILE_CI
+from tests.constants.fixtures import HYPOTHESIS_PROFILE_DEV as HYPOTHESIS_PROFILE_DEV
+from tests.constants.fixtures import HYPOTHESIS_PROFILE_ENV as HYPOTHESIS_PROFILE_ENV
 from tests.constants.fixtures import JSONL_FILENAME as JSONL_FILENAME
 from tests.constants.fixtures import LARGE_UPSTREAM_BODY_CHARS as LARGE_UPSTREAM_BODY_CHARS
+from tests.constants.fixtures import LLM_PROFILES_ROUTE as LLM_PROFILES_ROUTE
 from tests.constants.fixtures import LMSTUDIO_EMBEDDING_MODEL_ENV as LMSTUDIO_EMBEDDING_MODEL_ENV
 from tests.constants.fixtures import PASSED_NEEDLE_COMPACT as PASSED_NEEDLE_COMPACT
 from tests.constants.fixtures import PASSED_NEEDLE_QUOTELESS as PASSED_NEEDLE_QUOTELESS
@@ -275,8 +326,11 @@ from tests.constants.fixtures import TEST_EMBEDDINGS_MOCK_MODEL as TEST_EMBEDDIN
 from tests.constants.fixtures import TEST_HISTORY_LIMIT as TEST_HISTORY_LIMIT
 from tests.constants.fixtures import TEST_HISTORY_LIMIT_OVERRIDE as TEST_HISTORY_LIMIT_OVERRIDE
 from tests.constants.fixtures import TEST_HISTORY_SEEDED_TURNS as TEST_HISTORY_SEEDED_TURNS
+from tests.constants.fixtures import TEST_LLM_PROFILE_MODEL as TEST_LLM_PROFILE_MODEL
+from tests.constants.fixtures import TEST_LLM_PROFILE_NAME as TEST_LLM_PROFILE_NAME
 from tests.constants.fixtures import TEST_LMSTUDIO_MOCK_BASE_URL as TEST_LMSTUDIO_MOCK_BASE_URL
 from tests.constants.fixtures import TEST_LMSTUDIO_MOCK_MODEL as TEST_LMSTUDIO_MOCK_MODEL
+from tests.constants.fixtures import TEST_LMSTUDIO_STUB_MODEL as TEST_LMSTUDIO_STUB_MODEL
 from tests.constants.fixtures import TEST_MAX_TOKENS_OVERRIDE as TEST_MAX_TOKENS_OVERRIDE
 from tests.constants.fixtures import TEST_PROMPT_EXPLICIT as TEST_PROMPT_EXPLICIT
 from tests.constants.fixtures import TEST_PROMPT_SETTINGS as TEST_PROMPT_SETTINGS
@@ -291,6 +345,7 @@ from tests.constants.fixtures import TEST_VERTEX_PROJECT as TEST_VERTEX_PROJECT
 from tests.constants.fixtures import TINY_STEP_TIMEOUT_SECONDS as TINY_STEP_TIMEOUT_SECONDS
 from tests.constants.fixtures import TOOL_MAX_STEPS_ENV as TOOL_MAX_STEPS_ENV
 from tests.constants.fixtures import UNAUTHORIZED_TOOL_NAME as UNAUTHORIZED_TOOL_NAME
+from tests.constants.fixtures import UNKNOWN_LLM_PROFILE_NAME as UNKNOWN_LLM_PROFILE_NAME
 from tests.constants.fixtures import UNPARSED_GOAL as UNPARSED_GOAL
 from tests.constants.fixtures import UNPARSED_PLANNER_STEP as UNPARSED_PLANNER_STEP
 from tests.constants.fixtures import UNTIMED_AGENT_DELAY_SECONDS as UNTIMED_AGENT_DELAY_SECONDS
@@ -309,6 +364,7 @@ from tests.constants.fixtures import (
     WORKFLOW_SCHEMA_VERSION_CURRENT as WORKFLOW_SCHEMA_VERSION_CURRENT,
 )
 from tests.constants.fixtures import WORKFLOW_VALIDATE_ROUTE as WORKFLOW_VALIDATE_ROUTE
+from tests.constants.live import API_CORS_ALLOW_METHODS_ENV as API_CORS_ALLOW_METHODS_ENV
 from tests.constants.live import CHAT_MODEL_OVERRIDE_ENV as CHAT_MODEL_OVERRIDE_ENV
 from tests.constants.live import DB_URL_ENV as DB_URL_ENV
 from tests.constants.live import (
@@ -333,15 +389,21 @@ from tests.constants.live import (
     GATED_RUNTIME_SKIP_REASON_PREFIXES as GATED_RUNTIME_SKIP_REASON_PREFIXES,
 )
 from tests.constants.live import GATED_RUNTIME_SKIP_REASON_RE as GATED_RUNTIME_SKIP_REASON_RE
+from tests.constants.live import GCP_SECRETS_LIVE_SKIP_REASONS as GCP_SECRETS_LIVE_SKIP_REASONS
 from tests.constants.live import HARDWARE_CONTRACT_SCOPE as HARDWARE_CONTRACT_SCOPE
 from tests.constants.live import HOSTED_RUNNER_INFEASIBLE as HOSTED_RUNNER_INFEASIBLE
+from tests.constants.live import HTTP_PROXY_ENV as HTTP_PROXY_ENV
 from tests.constants.live import (
     HTTPX_ERROR_PATH_TIMEOUT_SECONDS as HTTPX_ERROR_PATH_TIMEOUT_SECONDS,
 )
 from tests.constants.live import IN_MEMORY_SQLITE_URL as IN_MEMORY_SQLITE_URL
+from tests.constants.live import LIVE_BROKEN_PROFILE as LIVE_BROKEN_PROFILE
 from tests.constants.live import (
     LIVE_CLIENT_TIMEOUT_HEADROOM_SECONDS as LIVE_CLIENT_TIMEOUT_HEADROOM_SECONDS,
 )
+from tests.constants.live import LIVE_CLOUD_PROFILE as LIVE_CLOUD_PROFILE
+from tests.constants.live import LIVE_DRAFT_PROFILE as LIVE_DRAFT_PROFILE
+from tests.constants.live import LIVE_REVIEW_PROFILE as LIVE_REVIEW_PROFILE
 from tests.constants.live import LIVE_STEP_TIMEOUT_SECONDS as LIVE_STEP_TIMEOUT_SECONDS
 from tests.constants.live import LMSTUDIO_BASE_URL_ENV as LMSTUDIO_BASE_URL_ENV
 from tests.constants.live import LMSTUDIO_E2E_TIMEOUT_ENV as LMSTUDIO_E2E_TIMEOUT_ENV
@@ -350,6 +412,7 @@ from tests.constants.live import LMSTUDIO_OVERRIDE_MODEL_ENV as LMSTUDIO_OVERRID
 from tests.constants.live import LOCAL_EMBEDDING_MODEL_ENV as LOCAL_EMBEDDING_MODEL_ENV
 from tests.constants.live import LOOP_MAX_STEPS_ENV as LOOP_MAX_STEPS_ENV
 from tests.constants.live import LOOP_STEP_TIMEOUT_ENV as LOOP_STEP_TIMEOUT_ENV
+from tests.constants.live import LOOPBACK_HOST as LOOPBACK_HOST
 from tests.constants.live import MIN_HARDWARE_CONTRACT_FILES as MIN_HARDWARE_CONTRACT_FILES
 from tests.constants.live import OVERRIDE_MODEL_ID as OVERRIDE_MODEL_ID
 from tests.constants.live import PLANNER_VALIDATE_OUTPUT_ENV as PLANNER_VALIDATE_OUTPUT_ENV
@@ -357,10 +420,20 @@ from tests.constants.live import RAG_DEVICE_CORPUS as RAG_DEVICE_CORPUS
 from tests.constants.live import RAG_DEVICE_EXPECTED_TOP_SOURCE as RAG_DEVICE_EXPECTED_TOP_SOURCE
 from tests.constants.live import RAG_DEVICE_QUERY as RAG_DEVICE_QUERY
 from tests.constants.live import REVIEWER_VALIDATE_OUTPUT_ENV as REVIEWER_VALIDATE_OUTPUT_ENV
+from tests.constants.live import RUN_GPU_ENV as RUN_GPU_ENV
 from tests.constants.live import SETTINGS_ENV_PREFIX as SETTINGS_ENV_PREFIX
+from tests.constants.live import SLOW_BOX_LIVE_TIMEOUT_SECONDS as SLOW_BOX_LIVE_TIMEOUT_SECONDS
 from tests.constants.live import STUB_VERTEX_REPLY as STUB_VERTEX_REPLY
+from tests.constants.live import STUDIO_PROBE_DEAD_PROXY_URL as STUDIO_PROBE_DEAD_PROXY_URL
+from tests.constants.live import STUDIO_PROBE_GET_ONLY_METHODS as STUDIO_PROBE_GET_ONLY_METHODS
+from tests.constants.live import STUDIO_PROBE_LIVE_BASE_URL as STUDIO_PROBE_LIVE_BASE_URL
+from tests.constants.live import STUDIO_PROBE_LIVE_HOST as STUDIO_PROBE_LIVE_HOST
+from tests.constants.live import STUDIO_PROBE_LIVE_MODEL as STUDIO_PROBE_LIVE_MODEL
+from tests.constants.live import STUDIO_PROBE_LIVE_REVIEW_MODEL as STUDIO_PROBE_LIVE_REVIEW_MODEL
+from tests.constants.live import STUDIO_PROBE_LIVE_UNSERVED_URL as STUDIO_PROBE_LIVE_UNSERVED_URL
 from tests.constants.live import TENANCY_ENABLED_ENV as TENANCY_ENABLED_ENV
 from tests.constants.live import TORCH_DEVICE_NAMES as TORCH_DEVICE_NAMES
+from tests.constants.live import UNSERVED_API_VERSION_SUFFIX as UNSERVED_API_VERSION_SUFFIX
 from tests.constants.live import VECTOR_ENABLED_ENV as VECTOR_ENABLED_ENV
 from tests.constants.live import VECTOR_PERSIST_DIR_ENV as VECTOR_PERSIST_DIR_ENV
 from tests.constants.live import VERTEX_CREDENTIALS_PATH_ENV as VERTEX_CREDENTIALS_PATH_ENV
@@ -370,6 +443,7 @@ from tests.constants.live import VERTEX_MODEL_ENV as VERTEX_MODEL_ENV
 from tests.constants.live import VERTEX_PROJECT_ENV as VERTEX_PROJECT_ENV
 from tests.constants.live import client_timeout_for as client_timeout_for
 from tests.constants.live import env_gate_skip_reason as env_gate_skip_reason
+from tests.constants.live import resolve_live_step_timeout as resolve_live_step_timeout
 from tests.constants.live import resolve_live_timeout as resolve_live_timeout
 from tests.constants.mast import MAST_FAILURE_MODE_COUNT as MAST_FAILURE_MODE_COUNT
 from tests.constants.mast import MAST_FAILURE_MODES as MAST_FAILURE_MODES
@@ -411,24 +485,31 @@ __all__ = [
     "AGENT_TRIGGER_PHRASE_PATTERN",
     "ALLOWLISTED_MODEL",
     "ANCHORED_RULE_PATH_PREFIX",
+    "API_CORS_ALLOW_METHODS_ENV",
     "ASGI_TEST_BASE_URL",
     "AUTH_SECRET_REF_ENV",
     "AUTH_TOKEN",
     "BACKPRESSURE_MAX_BODY_BYTES",
     "BACKPRESSURE_MAX_CONCURRENT",
+    "BASH_CAPABLE_AGENT_SLUGS",
     "BASH_RULE_PREFIX",
     "BASH_RULE_WILDCARD_SUFFIX",
     "CHAT_MODEL_OVERRIDE_ENV",
+    "CI_ENV",
     "CLAUDE_AGENTS_DIR_RELPATH",
     "CLAUDE_SETTINGS_LOCAL_EXAMPLE_RELPATH",
     "CLAUDE_SETTINGS_RELPATH",
     "CLAUDE_SKILLS_DIR_RELPATH",
     "CORPUS_DOC_RELPATHS",
     "CREDENTIALED_MCP_SERVERS",
+    "CROSS_CUTTING_SKILL_SLUGS",
     "DB_URL_ENV",
     "DECISION_RECORD_DIRS",
     "DECISION_RECORD_UNNUMBERED_STEMS",
+    "DEEP_JSON_NESTING_DEPTH",
+    "DEEP_NESTED_JSON",
     "DEFAULT_AGENT_NAME",
+    "DEFAULT_API_HISTORY_MAX_LIMIT",
     "DEFAULT_EMBEDDINGS_BATCH_SIZE",
     "DEFAULT_EMBEDDINGS_DEVICE",
     "DEFAULT_EMBEDDINGS_MODEL",
@@ -437,7 +518,12 @@ __all__ = [
     "DEFAULT_EVAL_COST_USD_PER_1K_INPUT_TOKENS",
     "DEFAULT_EVAL_COST_USD_PER_1K_OUTPUT_CHARS",
     "DEFAULT_EVAL_COST_USD_PER_1K_OUTPUT_TOKENS",
+    "DEFAULT_EVAL_JUDGE_CALIBRATION_MAX_AGE_DAYS",
+    "DEFAULT_EVAL_JUDGE_MIN_KAPPA",
+    "DEFAULT_EVAL_JUDGE_MIN_RHO",
+    "DEFAULT_EVAL_JUDGE_MIN_SAMPLE_SIZE",
     "DEFAULT_EVAL_MAX_MEAN_COST_USD",
+    "DEFAULT_EVAL_TRIALS",
     "DEFAULT_LIVE_E2E_TIMEOUT_SECONDS",
     "DEFAULT_LLM_ALLOWED_MODELS",
     "DEFAULT_LLM_BASE_URL",
@@ -447,6 +533,15 @@ __all__ = [
     "DEFAULT_LOOP_STEP_TIMEOUT",
     "DEFAULT_RAG_CHUNK_OVERLAP",
     "DEFAULT_RAG_CHUNK_WORDS",
+    "DEFAULT_REPAIR_ORACLE_BACKEND",
+    "DEFAULT_REPAIR_ORACLE_IMAGE",
+    "DEFAULT_REPAIR_ORACLE_ISOLATION",
+    "DEFAULT_REPAIR_ORACLE_MEMORY_LIMIT",
+    "DEFAULT_REPAIR_ORACLE_PIDS_LIMIT",
+    "DEFAULT_REPAIR_ORACLE_PROBE_TIMEOUT_SECONDS",
+    "DEFAULT_REPAIR_ORACLE_TIMEOUT_SECONDS",
+    "DEFAULT_REPAIR_WSL_DISTRO",
+    "DEFAULT_REPAIR_WSL_PYTHON",
     "DEFAULT_SIGNAL_DIR",
     "DEFAULT_SIGNAL_ENABLED",
     "DEFAULT_SIGNAL_GENAI_SPANS",
@@ -461,6 +556,7 @@ __all__ = [
     "DEFAULT_TOOL_NAME",
     "DEFAULT_TOOL_RESULT",
     "DEFAULT_VECTOR_COLLECTION",
+    "DEFAULT_VECTOR_MAX_TOP_K",
     "DEFAULT_VECTOR_PERSIST_DIR",
     "DEFAULT_VECTOR_PROVIDER",
     "DEFAULT_VECTOR_TOP_K",
@@ -503,9 +599,12 @@ __all__ = [
     "EVAL_SQLITE_URL_PREFIX",
     "EVAL_THRESHOLD_LENIENT",
     "EVAL_THRESHOLD_STRICT",
+    "EVAL_USAGE_LLM_CALLS_KEY",
+    "EVAL_USAGE_METADATA_KEY",
     "EXIT_CONFIG_ERROR",
     "EXIT_RUNTIME_ERROR",
     "EXPECTED_AGENT_SLUGS",
+    "EXPECTED_ALLOW_RULES",
     "EXPECTED_CLI_COMMANDS",
     "EXPECTED_CLI_HELP_ORDER",
     "EXPECTED_CLI_PARAMS",
@@ -520,6 +619,7 @@ __all__ = [
     "FLOW_REQUEST_MAX_STEPS",
     "GATED_RUNTIME_SKIP_REASON_PREFIXES",
     "GATED_RUNTIME_SKIP_REASON_RE",
+    "GCP_SECRETS_LIVE_SKIP_REASONS",
     "GCP_SECRETS_PROJECT_ENV",
     "GCP_SECRETS_SECRET_NAME_ENV",
     "HARDWARE_CONTRACT_SCOPE",
@@ -527,6 +627,10 @@ __all__ = [
     "HARNESS_SKILL_SLUG",
     "HOSTED_RUNNER_INFEASIBLE",
     "HTTPX_ERROR_PATH_TIMEOUT_SECONDS",
+    "HTTP_PROXY_ENV",
+    "HYPOTHESIS_PROFILE_CI",
+    "HYPOTHESIS_PROFILE_DEV",
+    "HYPOTHESIS_PROFILE_ENV",
     "INERT_FILE_RULE_PREFIXES",
     "INVALID_AGENT_MODEL_VALUES",
     "INVALID_AGENT_TOOL_TOKENS",
@@ -534,17 +638,27 @@ __all__ = [
     "JSONL_FILENAME",
     "LARGE_UPSTREAM_BODY_CHARS",
     "LEGACY_AGENT_FIELDS",
+    "LIVE_BROKEN_PROFILE",
     "LIVE_CLIENT_TIMEOUT_HEADROOM_SECONDS",
+    "LIVE_CLOUD_PROFILE",
     "LIVE_CORPUS_COUNT_DOCS",
+    "LIVE_DRAFT_PROFILE",
+    "LIVE_REVIEW_PROFILE",
     "LIVE_STEP_TIMEOUT_SECONDS",
     "LLM_ALLOWED_MODELS_ENV",
     "LLM_MODEL_ENV",
+    "LLM_PROFILES_ROUTE",
+    "LLM_PROFILE_MODEL_ENV",
+    "LLM_PROFILE_PROVIDER_ENV",
+    "LLM_PROVIDER_ALLOWLIST_ENV",
+    "LLM_TEMPERATURE_ENV",
     "LMSTUDIO_BASE_URL_ENV",
     "LMSTUDIO_E2E_TIMEOUT_ENV",
     "LMSTUDIO_EMBEDDING_MODEL_ENV",
     "LMSTUDIO_MODEL_ENV",
     "LMSTUDIO_OVERRIDE_MODEL_ENV",
     "LOCAL_EMBEDDING_MODEL_ENV",
+    "LOOPBACK_HOST",
     "LOOP_MAX_STEPS_ENV",
     "LOOP_STEP_TIMEOUT_ENV",
     "MALFORMED_AGENT_FRONTMATTER_MISSING_TOOLS",
@@ -572,6 +686,7 @@ __all__ = [
     "MCP_PROJECT_DIR_SCOPE",
     "MIN_CORPUS_TRACEABILITY_REFS",
     "MIN_HARDWARE_CONTRACT_FILES",
+    "MIN_REPAIR_ORACLE_PIDS_LIMIT",
     "MISSING_TOOLS_AGENT_SLUG",
     "OVERRIDE_MODEL_ID",
     "PASSED_NEEDLE_COMPACT",
@@ -638,6 +753,7 @@ __all__ = [
     "RTK_HOOK_EVENT",
     "RTK_HOOK_MATCHER",
     "RTK_TELEMETRY_DISABLED_ENV",
+    "RUN_GPU_ENV",
     "SCOPED_DELEGATION_TOOL_SPEC",
     "SETTINGS_ENV_PREFIX",
     "SHORT_SIGNAL_TTL_SECONDS",
@@ -656,9 +772,17 @@ __all__ = [
     "SITECUSTOMIZE_INJECTED_ADDOPTS",
     "SKILL_UNMAPPED_AGENT_SLUGS",
     "SLOW_AGENT_DELAY_SECONDS",
+    "SLOW_BOX_LIVE_TIMEOUT_SECONDS",
     "SPELLED_NUMBERS",
     "STUB_REPLY",
     "STUB_VERTEX_REPLY",
+    "STUDIO_PROBE_DEAD_PROXY_URL",
+    "STUDIO_PROBE_GET_ONLY_METHODS",
+    "STUDIO_PROBE_LIVE_BASE_URL",
+    "STUDIO_PROBE_LIVE_HOST",
+    "STUDIO_PROBE_LIVE_MODEL",
+    "STUDIO_PROBE_LIVE_REVIEW_MODEL",
+    "STUDIO_PROBE_LIVE_UNSERVED_URL",
     "SUBSET_COUNT_CLAIMS",
     "SUMMARIZE_HISTORY_LIMIT_ENV",
     "TENANCY_ENABLED_ENV",
@@ -669,8 +793,11 @@ __all__ = [
     "TEST_HISTORY_LIMIT",
     "TEST_HISTORY_LIMIT_OVERRIDE",
     "TEST_HISTORY_SEEDED_TURNS",
+    "TEST_LLM_PROFILE_MODEL",
+    "TEST_LLM_PROFILE_NAME",
     "TEST_LMSTUDIO_MOCK_BASE_URL",
     "TEST_LMSTUDIO_MOCK_MODEL",
+    "TEST_LMSTUDIO_STUB_MODEL",
     "TEST_MAX_TOKENS_OVERRIDE",
     "TEST_PROMPT_EXPLICIT",
     "TEST_PROMPT_SETTINGS",
@@ -686,9 +813,12 @@ __all__ = [
     "TOOL_MAX_STEPS_ENV",
     "TORCH_DEVICE_NAMES",
     "UNAUTHORIZED_TOOL_NAME",
+    "UNKNOWN_LLM_PROFILE_NAME",
+    "UNOWNED_SCRIPT_ENTRY_POINTS",
     "UNOWNED_SOURCE_SURFACES",
     "UNPARSED_GOAL",
     "UNPARSED_PLANNER_STEP",
+    "UNSERVED_API_VERSION_SUFFIX",
     "UNTIMED_AGENT_DELAY_SECONDS",
     "VALID_AGENT_FRONTMATTER",
     "VALID_AGENT_TOOL_TOKENS",
@@ -722,5 +852,6 @@ __all__ = [
     "WRITE_CAPABLE_AGENT_SLUGS",
     "client_timeout_for",
     "env_gate_skip_reason",
+    "resolve_live_step_timeout",
     "resolve_live_timeout",
 ]

@@ -135,13 +135,14 @@ async def test_d2_llm_complete_non_json_body_raises_typed_error(
         await _llm().complete(_MSGS)
     err = info.value
     assert isinstance(err, LLMBadResponse)
-    assert "non-JSON" in str(err)
+    # dev's `_malformed_response` contract: a static message, the decoder
+    # failure in `detail`, and `body=None` because nothing was decoded.
+    assert str(err).startswith("Malformed")
     assert expected_error in err.detail
-    assert _HTML_CONTENT_TYPE in err.detail
-    assert f"bytes={len(body)}" in err.detail
+    assert "body=None" in err.detail
     assert len(err.detail) <= DEFAULT_ERROR_DETAIL_TRUNCATE
     assert _HTML_MARKER not in err.detail
-    records = [r for r in caplog.records if getattr(r, "error", None) == expected_error]
+    records = [r for r in caplog.records if expected_error in str(getattr(r, "reason", ""))]
     assert records, "the decode failure must be logged with its error class"
     assert all(_HTML_MARKER not in r.getMessage() for r in caplog.records)
 
@@ -157,7 +158,7 @@ async def test_d2_llm_valid_json_path_is_unchanged() -> None:
 
 @respx.mock
 async def test_c1_decode_error_is_not_chained_onto_typed_error() -> None:
-    """C1 (critic remediation): ``_json`` raises ``from None``.
+    """C1 (critic remediation): a body that fails to decode raises ``from None``.
 
     ``JSONDecodeError.doc`` holds the full upstream body, so chaining it as
     ``__cause__`` would print the body in any unhandled traceback.
@@ -193,8 +194,10 @@ async def test_d2_embeddings_non_json_body_raises_typed_error(body: bytes) -> No
     )
     with pytest.raises(LMStudioEmbeddingError) as info:
         await _embedder().embed_batch(["hi"])
-    assert "non-JSON" in str(info.value)
+    assert str(info.value).startswith("Malformed")
+    assert "body=None" in info.value.detail
     assert _HTML_MARKER not in info.value.detail
+    assert info.value.__cause__ is None  # C1 holds for the embedder too
 
 
 # ── D2 AQA: black-box through the HTTP API ─────────────────────────────────────

@@ -10,7 +10,9 @@ Your single job is to evolve retrieval without changing behaviour for a
 deployment that never turned it on.
 
 Use the `mango-rag` skill for the provider recipe, the extras matrix and the
-gated-test commands.
+gated-test commands. Use the `mango-aqa` skill for the CUDA placement lane:
+`tests/rag/test_device_resolution_gpu.py` runs under `RUN_GPU=1` and fails,
+rather than skips, when no CUDA device is visible.
 
 ## Surface You Own
 
@@ -41,9 +43,9 @@ gated-test commands.
 
 ## Constraints
 
-- DO NOT lower the `rag` (95 %) or `adapters` (85 %) floor in
+- DO NOT lower the `rag` (98 %) or `adapters` (98 %) floor in
   `scripts/check_coverage.py` to land a change.
-- DO NOT import `chromadb`, `sentence_transformers` or `vertexai` at module
+- DO NOT import `chromadb`, `sentence_transformers` or `google.genai` at module
   scope — each is an optional extra and the module must import without it.
 - DO NOT add a service-account-JSON path to the Vertex embedding client; ADC is
   the only credential source it accepts.

@@ -6,8 +6,10 @@ which pull in ``pydantic``/``opentelemetry`` — are deferred into function
 bodies wrapped in ``except Exception``, matching this branch's stdin-hook
 hardening (spec-0017 R3/R6): a hook must degrade gracefully, never crash a
 session, even in an interpreter where ``mangomas`` was never installed.
-``mangomas.harness.config_audit`` itself has no such dependency (pure
-stdlib), so ``evaluate_config_change`` imports at module level safely.
+``mangomas.harness.config_audit`` is pure stdlib, but it still lives inside
+the ``mangomas`` package: when that package is absent the import itself
+fails, so it too is deferred (``_evaluate``) and degrades to "allow" — the
+outcome the documented default mode ``off`` always produces.
 
 ``ConfigChange`` fires only for Claude Code's own configuration sources
 (``project_settings`` = ``.claude/settings.json``, ``local_settings`` =
@@ -51,11 +53,13 @@ from __future__ import annotations
 
 import logging
 import sys
-from typing import Final
+from typing import TYPE_CHECKING, Any, Final
 
+import _logging
 import _stdin_json
 
-from mangomas.harness.config_audit import ConfigChangeMode, evaluate_config_change
+if TYPE_CHECKING:  # pragma: no cover
+    from mangomas.harness.config_audit import ConfigAuditDecision, ConfigChangeMode
 
 logger = logging.getLogger(__name__)
 
@@ -72,35 +76,35 @@ _SOURCE_KEY_CANDIDATES: Final[tuple[str, ...]] = ("source", "config_source", "ho
 _FALLBACK_CONFIG_AUDIT_MODE: Final[ConfigChangeMode] = "off"
 
 
-def _configure_logging() -> None:
+def _load_settings() -> Any | None:
+    """Return settings, or ``None`` when mangomas cannot be imported or parsed."""
+    try:
+        from mangomas.config import get_settings  # noqa: PLC0415
+
+        return get_settings()
+    except Exception:
+        return None
+
+
+def _configure_logging(cfg: Any | None = None) -> None:
     """Best-effort structured logging via the app's telemetry setup.
 
     Falls back to bare ``basicConfig`` on any failure (including
     ``mangomas.telemetry`` — and everything it needs — not being importable)
     since a hook must never crash a session over its own plumbing.
+
+    *cfg* is the settings object ``main`` already loaded, so a successful
+    session does not parse settings twice.
     """
-    try:
-        from mangomas.config import get_settings  # noqa: PLC0415
-        from mangomas.telemetry import configure_telemetry  # noqa: PLC0415
-
-        cfg = get_settings()
-        configure_telemetry(
-            service_name=cfg.harness.metrics_namespace,
-            log_level=cfg.harness.hook_log_level,
-            log_format=cfg.log.format,
-            exporter=cfg.telemetry.exporter,
-        )
-    except Exception:
-        logging.basicConfig(level=logging.INFO)
-        logger.warning(
-            "Structured telemetry setup failed; falling back to basicConfig", exc_info=True
-        )
+    _logging.configure_harness_telemetry_logging(logger, cfg=cfg)
 
 
-def _resolve_mode() -> ConfigChangeMode:
+def _resolve_mode(cfg: Any | None = None) -> ConfigChangeMode:
     """Return the configured ``config_audit_mode``, falling back to the
     documented default on any failure — including ``mangomas`` not being
     importable at all, not just a settings-validation error."""
+    if cfg is not None:
+        return cfg.harness.config_audit_mode  # type: ignore[no-any-return]
     try:
         from mangomas.config import get_settings  # noqa: PLC0415
 
@@ -111,6 +115,24 @@ def _resolve_mode() -> ConfigChangeMode:
             exc_info=True,
         )
         return _FALLBACK_CONFIG_AUDIT_MODE
+
+
+def _evaluate(source: str | None, mode: ConfigChangeMode) -> ConfigAuditDecision | None:
+    """Run the in-package decision table, or ``None`` when it cannot be imported.
+
+    ``None`` means "allow": without the package there is no policy to enforce,
+    and crashing the hook would block *every* config edit in the session —
+    the opposite of degrading gracefully.
+    """
+    try:
+        from mangomas.harness.config_audit import evaluate_config_change  # noqa: PLC0415
+    except ImportError:
+        logger.warning(
+            "mangomas.harness.config_audit unavailable; allowing the config change",
+            exc_info=True,
+        )
+        return None
+    return evaluate_config_change(source, mode)
 
 
 def _read_stdin_payload() -> dict[str, object]:
@@ -144,12 +166,15 @@ def _extract_source(payload: dict[str, object]) -> str | None:
 
 def main() -> int:
     """Evaluate a ``ConfigChange`` firing; return ``EXIT_OK`` or ``EXIT_BLOCK``."""
-    _configure_logging()
+    cfg = _load_settings()
+    _configure_logging(cfg)
     payload = _read_stdin_payload()
     source = _extract_source(payload)
-    mode = _resolve_mode()
+    mode = _resolve_mode(cfg)
 
-    decision = evaluate_config_change(source, mode)
+    decision = _evaluate(source, mode)
+    if decision is None:
+        return EXIT_OK
     log_extra = {"source": decision.source, "reason": decision.reason}
     if decision.action == "block":
         logger.error("Config change blocked", extra=log_extra)

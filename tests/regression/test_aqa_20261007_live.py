@@ -89,15 +89,16 @@ async def test_l_d1_fenced_json_without_tool_key_is_a_plain_reply_without_regist
     reply = _fenced(_PLAN_JSON)
     agent = ToolAgent()
 
-    with caplog.at_level(logging.WARNING, logger=_TOOL_AGENT_LOGGER):
+    with caplog.at_level(logging.DEBUG, logger=_TOOL_AGENT_LOGGER):
         resp = await agent.handle(_req(), AgentContext(llm=FakeLLM(reply=reply), repo=None))
 
     assert resp.content == reply
-    assert resp.metadata == {"tool_steps": 1}
-    # The tolerated rejection is visible, with the parser's reason attached.
+    # dev also records the (empty) tool trace alongside the step count.
+    assert resp.metadata["tool_steps"] == 1
+    assert resp.metadata.get("tool_calls", []) == []
+    # The tolerated rejection is still logged (dev's `tool_agent_no_registry_json`).
     records = [r for r in caplog.records if r.name == _TOOL_AGENT_LOGGER]
-    assert any("no tool registry configured" in r.getMessage() for r in records)
-    assert any("'tool' key" in str(getattr(r, "parse_error", "")) for r in records)
+    assert any(getattr(r, "event", None) == "tool_agent_no_registry_json" for r in records)
 
 
 async def test_l_d1_fenced_invalid_json_is_a_plain_reply_without_registry() -> None:

@@ -54,11 +54,16 @@ class DatasetRow:
     messages: list[Message]
     expected: str
     metadata: dict[str, Any] = field(default_factory=dict)
+    # spec-0045 B4: a row that *must refuse*. Names the exception class (or
+    # the ``MangomasError.code``) the target is expected to raise; the runner
+    # then passes the row on that error and fails it on any answer. ``None``
+    # (the default) is the ordinary "score the answer" row.
+    expected_error: str | None = None
 
 
 def _parse_row(raw: dict[str, Any], *, index: int, source: str) -> DatasetRow:
     """Convert a parsed JSON object into a :class:`DatasetRow`."""
-    if not isinstance(raw, dict):  # pragma: no cover - defensive
+    if not isinstance(raw, dict):
         raise DatasetError(f"{source} row {index}: expected JSON object, got {type(raw).__name__}")
     raw_messages = raw.get("messages")
     if not isinstance(raw_messages, list) or not raw_messages:
@@ -79,11 +84,18 @@ def _parse_row(raw: dict[str, Any], *, index: int, source: str) -> DatasetRow:
             f"{source} row {index}: 'expected' must be a string",
             detail=f"got {type(expected).__name__}",
         )
-    metadata = raw.get("metadata") or {}
+    raw_metadata = raw.get("metadata")
+    metadata = {} if raw_metadata is None else raw_metadata
     if not isinstance(metadata, dict):
         raise DatasetError(
             f"{source} row {index}: 'metadata' must be an object",
             detail=f"got {type(metadata).__name__}",
+        )
+    expected_error = raw.get("expected_error")
+    if expected_error is not None and (not isinstance(expected_error, str) or not expected_error):
+        raise DatasetError(
+            f"{source} row {index}: 'expected_error' must be a non-empty string when present",
+            detail=f"got {expected_error!r}",
         )
     row_id = raw.get("id") or f"row-{index}"
     return DatasetRow(
@@ -91,6 +103,7 @@ def _parse_row(raw: dict[str, Any], *, index: int, source: str) -> DatasetRow:
         messages=messages,
         expected=expected,
         metadata=metadata,
+        expected_error=expected_error,
     )
 
 
@@ -99,7 +112,13 @@ def _read_jsonl(path: Path) -> list[DatasetRow]:
     if not path.is_file():
         raise DatasetError(f"Dataset file not found: {path}")
     rows: list[DatasetRow] = []
-    text = path.read_text(encoding="utf-8")
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise DatasetError(
+            f"Dataset file unreadable: {path}",
+            detail=str(exc)[:DEFAULT_ERROR_DETAIL_TRUNCATE],
+        ) from exc
     for index, line in enumerate(text.splitlines(), start=1):
         stripped = line.strip()
         if not stripped:

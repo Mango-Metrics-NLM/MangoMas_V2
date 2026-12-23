@@ -26,6 +26,7 @@ from mangomas.api.errors import (
     error_envelope,
     register_error_handler,
 )
+from mangomas.api.health import PROBE_PATHS
 from mangomas.api.middleware import (
     AccessLogMiddleware,
     ConcurrencyLimitMiddleware,
@@ -39,6 +40,7 @@ from mangomas.api.models import (
 )
 from mangomas.api.routes import (
     build_agent_router,
+    build_llm_router,
     build_system_router,
     build_workflow_router,
 )
@@ -84,7 +86,11 @@ def _install_backpressure(app: FastAPI, api_cfg: APISettings) -> None:
     """
     if api_cfg.max_concurrent_requests > 0:
         app.add_middleware(
-            ConcurrencyLimitMiddleware, max_concurrent=api_cfg.max_concurrent_requests
+            ConcurrencyLimitMiddleware,
+            max_concurrent=api_cfg.max_concurrent_requests,
+            # Liveness/readiness are never capped: a saturated instance must
+            # still answer the platform's probes or it is restarted (spec-0038).
+            exempt_paths=PROBE_PATHS,
         )
     if api_cfg.max_body_bytes > 0:
         app.add_middleware(MaxBodySizeMiddleware, max_bytes=api_cfg.max_body_bytes)
@@ -147,6 +153,7 @@ def create_app(orchestrator: Orchestrator | None = None) -> FastAPI:
     # through AccessLog (X-Request-ID + access-log line). CORS is added last so
     # it sits outermost (correct for preflight).
     api_cfg = get_settings().api
+    app.state.ready_timeout_seconds = api_cfg.ready_timeout_seconds
     _install_backpressure(app, api_cfg)
     app.add_middleware(AccessLogMiddleware)
     app.add_middleware(TraceMiddleware)
@@ -184,6 +191,7 @@ def create_app(orchestrator: Orchestrator | None = None) -> FastAPI:
     app.include_router(build_system_router())
     app.include_router(build_agent_router(api_cfg))
     app.include_router(build_workflow_router())
+    app.include_router(build_llm_router())
 
     return app
 

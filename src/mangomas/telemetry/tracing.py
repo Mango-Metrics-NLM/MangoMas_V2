@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import logging
+import sys
+from typing import TYPE_CHECKING
 
 from opentelemetry import trace
 from opentelemetry.propagate import set_global_textmap
@@ -16,6 +18,34 @@ from mangomas.telemetry import exporters
 from mangomas.telemetry._state import _lock, _state
 from mangomas.telemetry.exporters import EXPORTER_CONSOLE
 from mangomas.telemetry.logs import JsonFormatter, TraceContextFilter
+
+if TYPE_CHECKING:  # pragma: no cover
+    from typing import TextIO
+
+    _StreamHandlerBase = logging.StreamHandler[TextIO]
+else:
+    _StreamHandlerBase = logging.StreamHandler
+
+
+class _LiveStderrHandler(_StreamHandlerBase):
+    """StreamHandler delegating ``stream`` dynamically to current ``sys.stderr``.
+
+    Prevents caching transient wrappers (such as Click ``CliRunner``'s
+    short-lived ``sys.stderr`` capture) across invocations after ``invoke()``
+    closes them.
+    """
+
+    def __init__(self) -> None:
+        super().__init__(None)
+
+    @property
+    def stream(self) -> TextIO:
+        return sys.stderr
+
+    @stream.setter
+    def stream(self, _value: TextIO | None) -> None:
+        pass
+
 
 # Bound to the package name rather than ``__name__`` so the ``logger`` field in
 # a JSON log record reads ``mangomas.telemetry``, exactly as it did before the
@@ -40,7 +70,20 @@ def configure_telemetry(
         if _state.configured:
             return
 
-        handler = logging.StreamHandler()
+        # Build the exporter *before* touching logging. ``basicConfig(force=True)``
+        # below replaces the root handlers; if the exporter then failed (``gcp``
+        # without the extra, an unknown token) the process was left with its
+        # logging re-forced to this call's level/format but ``configured`` still
+        # False — so the next lazy ``get_tracer()`` or scoped-tracer build
+        # re-ran this function with *defaults* and silently undid ``--verbose``
+        # and ``MANGOMAS_LOG__FORMAT=json``. Failing first leaves logging alone.
+        span_exporter = exporters._build_span_exporter(exporter)  # noqa: SLF001 -- resolved through the module object on purpose: it is what
+        # lets one monkeypatch on `telemetry.exporters` reach tracing, meters and
+        # scoped at once. A `from ... import` here would bind the name locally and
+        # need three separate patches. The selectors stay underscore-private because
+        # ADR-0009, ADR-0013 and the mango-observability skill cite them by that name.
+
+        handler = _LiveStderrHandler()
         if log_format == "json":
             handler.setFormatter(JsonFormatter())
         else:
@@ -63,11 +106,7 @@ def configure_telemetry(
         set_global_textmap(TraceContextTextMapPropagator())
 
         provider = TracerProvider(resource=Resource.create({"service.name": service_name}))
-        provider.add_span_processor(SimpleSpanProcessor(exporters._build_span_exporter(exporter)))  # noqa: SLF001 -- resolved through the module object on purpose: it is what
-        # lets one monkeypatch on `telemetry.exporters` reach tracing, meters and
-        # scoped at once. A `from ... import` here would bind the name locally and
-        # need three separate patches. The selectors stay underscore-private because
-        # ADR-0009, ADR-0013 and the mango-observability skill cite them by that name.
+        provider.add_span_processor(SimpleSpanProcessor(span_exporter))
         trace.set_tracer_provider(provider)
 
         logger.debug(

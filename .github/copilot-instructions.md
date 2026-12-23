@@ -47,7 +47,7 @@ Architecture is protocol-based with a composition root; all adapters satisfy `@r
 
 ## Testing Rules
 
-- Coverage gate: **95 % global minimum**, plus per-package floors — the
+- Coverage gate: **98 % global minimum**, plus per-package floors — the
   authoritative source is `scripts/check_coverage.py`, which pytest's
   `--cov-fail-under` mirrors
 - Every new module gets a `tests/test_<module>.py`
@@ -100,7 +100,7 @@ tests/                   # Mirrors src/ structure; fakes.py + tests.constants ar
   directory, no parent/child hierarchy. Four are routers (`mango-architect`,
   `mango-backend`, `mango-api-dev`, `mango-test-engineer`) and carry `Use when:`
   trigger conditions; the other 23 specialists are named directly.
-- Skills live at `.claude/skills/<name>/SKILL.md` (20 skills) — VS Code Copilot
+- Skills live at `.claude/skills/<name>/SKILL.md` (24 skills) — VS Code Copilot
   reads that directory as well as the legacy `.github/` one, so a single tree
   serves Copilot and Claude Code (spec-0018). See `mango-testing` for the
   canonical layout; `mango-cognitive` covers `MANGOMAS_SIGNAL__*` emission.

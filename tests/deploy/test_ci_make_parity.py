@@ -22,12 +22,32 @@ from typing import Any, cast
 import pytest
 
 from tests._script_loader import load_script_module
-from tests.deploy import _workflows
+from tests.constants.deploy import CLOUD_EXTRA
+from tests.deploy import _dockerfile, _makefile, _workflows
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _CI_WORKFLOW = _REPO_ROOT / ".github" / "workflows" / "ci.yml"
 _MAKEFILE = _REPO_ROOT / "Makefile"
 _PYPROJECT = _REPO_ROOT / "pyproject.toml"
+
+# The branching model (ADR-0036), derived from the environment registry rather
+# than restated: every branch an environment deploys from, then every branch a
+# release tag must be reachable from (production's `main`).
+_DEPLOY_REGISTRY = load_script_module("deploy_environment.py").load_registry(
+    _REPO_ROOT / _makefile.variable("DEPLOY_REGISTRY")
+)
+_PR_TRIGGER_BRANCHES = (
+    *_DEPLOY_REGISTRY.branch_triggers(),
+    *(
+        env.trigger.ancestor_branch
+        for env in _DEPLOY_REGISTRY.environments.values()
+        if env.trigger.ancestor_branch
+    ),
+)
+_PROTECTED_PATHS_BASE_EXPR = "${{ github.base_ref || github.event.repository.default_branch }}"
+# `sys.platform` of the runtime image (python:*-slim is Debian); the lock
+# targets must compile there because environment markers resolve on the host.
+_IMAGE_PLATFORM = "linux"
 
 # Opt-in suite targets that must never trip the global coverage gate when run
 # standalone — the concrete regression this milestone locks in (D5: `make
@@ -38,9 +58,14 @@ _OPT_IN_TARGETS = (
     "vertex",
     "postgres",
     "rag",
+    "embeddings-local",
+    "gpu",
     "gcp-secrets",
     "gcp-trace",
     "langfuse",
+    "oracle-isolation-docker",
+    "oracle-isolation-wsl",
+    "numpy-regression",
 )
 
 
@@ -72,14 +97,8 @@ def _step_run_commands(job: dict[str, Any]) -> list[str]:
     ]
 
 
-def _make_target_body(target: str) -> str:
-    """Return the recipe lines for *target* (everything up to the next
-    unindented/blank-separated target or EOF)."""
-    text = _MAKEFILE.read_text(encoding="utf-8")
-    pattern = re.compile(rf"^{re.escape(target)}:.*?(?=\n\S|\Z)", re.MULTILINE | re.DOTALL)
-    match = pattern.search(text)
-    assert match is not None, f"Makefile target {target!r} not found"
-    return match.group(0)
+# Shared with test_deploy_environments.py — see tests/deploy/_makefile.py.
+_make_target_body = _makefile.target_body
 
 
 def test_lint_job_delegates_every_step_to_make() -> None:
@@ -102,7 +121,16 @@ def test_test_job_delegates_to_make() -> None:
     # `gated-suites` runs tests/integration + tests/rag: env-gated so a plain
     # `pytest` stays fast, but needing no service, extra or network. They were
     # absent from CI purely because nothing set the gate.
-    assert commands == ["make test-xml", "make coverage", "make gated-suites"]
+    # `studio-probe-mock` drives the Studio contract through an in-process
+    # stub (spec-0041), so it too needs no service.
+    assert commands == [
+        "make test-xml",
+        "make coverage",
+        "make gated-suites",
+        "make studio-probe-mock",
+        "make eval-selfcheck",
+        "make eval-lanes",
+    ]
 
 
 def test_bridge_coverage_job_delegates_to_make() -> None:
@@ -123,24 +151,29 @@ def test_protected_paths_job_delegates_to_make() -> None:
     job = _ci_jobs()["protected-paths"]
     run_steps = [step["run"] for step in job["steps"] if "run" in step]
     assert run_steps == [
-        "git fetch origin ${{ env.BASE_BRANCH }}",
-        "make protected-paths BASE_REF=origin/${{ env.BASE_BRANCH }}",
+        'git fetch origin "$BASE_BRANCH"',
+        'make protected-paths BASE_REF="origin/$BASE_BRANCH"',
     ]
     assert not any(step.get("run", "").startswith("pip install") for step in job["steps"])
     # BASE_BRANCH is a job-level env var, not repeated per-step — the two
-    # steps above template it rather than each hardcoding the trunk name.
-    assert job["env"]["BASE_BRANCH"] == "feat/initial-release"
+    # steps above template it rather than each hardcoding the trunk name. It
+    # resolves to the PR's own target branch, else the default branch, so the
+    # gate judges a dev → qa promotion against qa and survives a trunk rename
+    # (ADR-0036). A hardcoded name here is the regression this pins.
+    assert job["env"]["BASE_BRANCH"] == _PROTECTED_PATHS_BASE_EXPR
 
 
-def test_pull_request_trigger_targets_the_real_trunk() -> None:
-    """CI's PR trigger must name this repo's actual trunk.
+def test_pull_request_trigger_targets_the_environment_branches() -> None:
+    """CI's PR trigger must name exactly this repo's environment branches.
 
-    `feat/initial-release` is trunk here — the Makefile's `BASE_REF` default
-    and the `protected-paths` job's `BASE_BRANCH` above both say so — not
-    `main` (a real but permanently-diverged branch; see NEXT_STEPS.md) and not
-    `develop` (which does not exist in this repository at all, checked against
-    both local and remote branches). A PR opened against the actual trunk got
-    no `pull_request`-triggered CI before this.
+    The branching model (ADR-0036) is `dev` (integration trunk) → `qa`
+    (release candidate) → `main` (production), and every one of them takes
+    PRs: feature work into `dev`, promotions into `qa` and `main`, hotfixes
+    into `main`. A PR opened against any of them must get
+    `pull_request`-triggered CI, or it merges ungated.
+
+    Pinned as an exact list so a stray `develop` (which never existed here)
+    or a dropped environment branch fails visibly, as spec-0021 intended.
 
     PyYAML's default (YAML 1.1) resolver reads the unquoted ``on:`` key as the
     boolean ``True`` rather than the string ``"on"`` — the same reason
@@ -149,7 +182,22 @@ def test_pull_request_trigger_targets_the_real_trunk() -> None:
     resolving the bare word to a boolean (YAML 1.2 keeps it a string).
     """
     triggers = _workflows.triggers(_CI_WORKFLOW.name)
-    assert triggers["pull_request"]["branches"] == ["feat/initial-release"]
+    assert triggers["pull_request"]["branches"] == list(_PR_TRIGGER_BRANCHES)
+
+
+def test_push_trigger_targets_the_same_environment_branches() -> None:
+    """CI's push trigger names the trunks only, so a PR branch runs CI once.
+
+    With `push: branches: ["**"]` every commit to a PR branch ran the whole
+    pipeline twice — once for the push event, once for the `pull_request`
+    event the same commit raises — and both runs reported on the PR. The
+    push trigger is therefore narrowed to the branches that *receive* merges:
+    the same registry-derived list the PR trigger uses, so a trunk merge is
+    still gated by a push run (it has no PR of its own) and the two triggers
+    cannot drift apart.
+    """
+    triggers = _workflows.triggers(_CI_WORKFLOW.name)
+    assert triggers["push"]["branches"] == list(_PR_TRIGGER_BRANCHES)
 
 
 def test_scripts_coverage_job_delegates_to_make() -> None:
@@ -168,6 +216,18 @@ def test_secret_scan_job_delegates_to_make() -> None:
     """
     commands = _step_run_commands(_ci_jobs()["secret-scan"])
     assert commands == ["make secret-scan"]
+
+
+def test_docker_smoke_job_delegates_to_make() -> None:
+    """The image build + in-image provider import live in `make docker-smoke`.
+
+    The image is the one artefact that reaches production and, before this
+    job, nothing in CI built it (spec-0038). Bounded by a job timeout so a
+    registry hang cannot hold a runner.
+    """
+    job = _ci_jobs()["docker-smoke"]
+    assert _step_run_commands(job) == ["make docker-smoke"]
+    assert isinstance(job.get("timeout-minutes"), int)
 
 
 def test_pip_audit_job_delegates_to_make() -> None:
@@ -221,15 +281,58 @@ def test_runtime_lockfile_variable_names_the_file_the_dockerfile_uses() -> None:
     Without this the audit could point at a file the image does not install, and
     both halves would still look green.
     """
-    makefile = _MAKEFILE.read_text(encoding="utf-8")
-    match = re.search(r"^RUNTIME_LOCKFILE\s*\?=\s*(\S+)", makefile, re.MULTILINE)
-    assert match is not None, "RUNTIME_LOCKFILE is no longer declared in the Makefile"
-    lockfile = match.group(1)
+    lockfile = _makefile.variable("RUNTIME_LOCKFILE")
     dockerfile = (_REPO_ROOT / "Dockerfile").read_text(encoding="utf-8")
     assert f"-c /tmp/{lockfile}" in dockerfile, (
         f"Makefile audits {lockfile!r} but the Dockerfile constrains on a "
         f"different file — the audit would scan something the image never installs"
     )
+
+
+def test_lock_target_compiles_the_cloud_extra() -> None:
+    """`make lock` pins the closure the image installs, held by the current lock.
+
+    Three properties, each previously a hand-typed instruction in the lock's
+    header rather than a target: the compile is ``--strip-extras`` (pip rejects
+    extras in a constraints file) with ``--extra`` for every image extra;
+    ``lock`` passes the current lock back as ``-c`` so base pins never move
+    under an additive regeneration; and ``lock-upgrade`` is the one target that
+    omits ``-c`` so every pin may move — a deliberate, separately reviewed run.
+    """
+    compile_cmd = _makefile_variable("LOCK_COMPILE")
+    assert "--strip-extras" in compile_cmd
+    assert "--no-header" in compile_cmd
+    assert "$(LOCK_EXTRAS:%=--extra %)" in compile_cmd
+    assert _makefile_variable("LOCK_EXTRAS").split() == [CLOUD_EXTRA]
+
+    lock = _make_target_body("lock")
+    assert "$(LOCK_COMPILE) -c $(RUNTIME_LOCKFILE)" in lock, (
+        "`make lock` must hold existing pins with `-c $(RUNTIME_LOCKFILE)`"
+    )
+    upgrade = _make_target_body("lock-upgrade")
+    assert "-c $(RUNTIME_LOCKFILE)" not in upgrade, (
+        "`make lock-upgrade` must NOT constrain itself to the current lock"
+    )
+    for body in (lock, upgrade):
+        assert "pip-tools==$(PIP_TOOLS_VERSION)" in body, "pip-tools must be exact-pinned"
+        assert "$(LOCKFILE_HEADER)" in body, "the tracked header must be prepended"
+        assert "$(LOCK_NORMALIZE)" in body, "the self-reference filter must run"
+        assert "$(LOCK_GUARD)" in body, "the host guard must run before compiling"
+    # The guard pins BOTH the Python minor and the platform: pip-compile
+    # evaluates environment markers on the compiling host, so a Windows
+    # compile drops Linux-only pins (uvloop) that `-c` can then never hold.
+    guard = _makefile_variable("LOCK_GUARD")
+    assert "$(LOCK_PYTHON_MINOR)" in guard
+    assert 'sys.platform) == ("$(LOCK_PYTHON_MINOR)", "$(LOCK_PLATFORM)")' in guard
+    assert _makefile_variable("LOCK_PYTHON_MINOR") == _dockerfile_python_minor()
+    assert _makefile_variable("LOCK_PLATFORM") == _IMAGE_PLATFORM
+
+
+def _dockerfile_python_minor() -> str:
+    """``python:3.11-slim@sha256:…`` → ``3.11`` — the interpreter the image ships."""
+    match = re.search(r"^FROM python:(\d+\.\d+)-", _dockerfile.text(), re.MULTILINE)
+    assert match is not None, "Dockerfile base image is not a python:<minor>- tag"
+    return match.group(1)
 
 
 def test_secret_scan_runs_both_gitleaks_passes() -> None:
@@ -311,17 +414,7 @@ def test_contracts_coverage_uses_an_isolated_coverage_file_and_addopts() -> None
     assert "--source=$(CONTRACTS_SRC)" in body or "--source=mango-integration-contracts/src" in body
 
 
-def _makefile_variable(name: str) -> str:
-    """Return a `NAME ?= value` (or `NAME = value`) assignment from the Makefile.
-
-    Companion to `_make_target_body`: the parity assertions below compare a
-    Makefile *variable* rather than a target body.
-    """
-    match = re.search(
-        rf"^{re.escape(name)}\s*\??=\s*(.+)$", _MAKEFILE.read_text(encoding="utf-8"), re.M
-    )
-    assert match is not None, f"Makefile does not define {name}"
-    return match.group(1).strip()
+_makefile_variable = _makefile.variable
 
 
 def _mypy_config() -> dict[str, Any]:
@@ -410,6 +503,7 @@ def test_ci_jobs_that_need_the_package_call_make_install() -> None:
         "bridge-coverage",
         "contracts-coverage",
         "scripts-coverage",
+        "guard-probe",
         "pip-audit",
     )
     for name in needing:
@@ -462,6 +556,57 @@ def test_nightly_jobs_delegate_to_make() -> None:
     assert _step_run_commands(jobs["sbom-scan"]) == ["make sbom-scan"]
 
 
+_NIGHTLY_SCAN_JOBS = ("secret-scan", "sbom-scan")
+_NIGHTLY_SUITE_JOBS = ("postgres", "embeddings-local")
+_SCAN_REFS_JOB = "scan-refs"
+_SCAN_REFS_MATRIX = "${{ fromJSON(needs.scan-refs.outputs.refs) }}"
+
+
+def test_nightly_resolves_scan_refs_through_make() -> None:
+    """The scanned-branch list comes from the registry via make, never a literal list.
+
+    A workflow-expression list (``fromJSON(vars.X)``) would fail the whole run
+    at load on a malformed value — before any job, so the failure reporter
+    never fires and the nightly goes dark. Resolving it in a job keeps a bad
+    setting visible (ADR-0036 nightly follow-up).
+    """
+    job = _workflows.jobs("nightly.yml")[_SCAN_REFS_JOB]
+    runs = [step["run"] for step in job["steps"] if "run" in step]
+    assert runs == ["make install-deploy-tools", "make nightly-scan-refs"]
+    assert job["outputs"]["refs"] == "${{ steps.refs.outputs.refs }}"
+    resolve = next(step for step in job["steps"] if step.get("id") == "refs")
+    assert "NIGHTLY_SCAN_ENVIRONMENT_BRANCHES" in resolve["env"]
+    checkout = next(
+        s for s in job["steps"] if str(s.get("uses", "")).startswith("actions/checkout")
+    )
+    assert checkout["with"]["fetch-depth"] == 0, "branch discovery needs every remote ref"
+
+
+@pytest.mark.parametrize("job_name", _NIGHTLY_SCAN_JOBS)
+def test_nightly_security_scans_check_out_each_resolved_ref(job_name: str) -> None:
+    job = _workflows.jobs("nightly.yml")[job_name]
+    assert job["needs"] == _SCAN_REFS_JOB
+    assert job["strategy"]["matrix"]["ref"] == _SCAN_REFS_MATRIX
+    assert job["strategy"]["fail-fast"] is False, "one branch failing must not hide another"
+    checkouts = [s for s in job["steps"] if str(s.get("uses", "")).startswith("actions/checkout")]
+    assert checkouts and all(s["with"]["ref"] == "${{ matrix.ref }}" for s in checkouts)
+
+
+# Neutral ids: tests/conftest.py gates any node id containing a suite name
+# (e.g. "postgres") behind its RUN_* variable, which would skip this guard.
+@pytest.mark.parametrize(
+    "job_name", _NIGHTLY_SUITE_JOBS, ids=[f"suite-{i}" for i, _ in enumerate(_NIGHTLY_SUITE_JOBS)]
+)
+def test_nightly_functional_suites_stay_single_ref(job_name: str) -> None:
+    """Scanning production is a security concern; re-running suites there doubles cost."""
+    assert "strategy" not in _workflows.jobs("nightly.yml")[job_name]
+
+
+def test_nightly_scan_refs_target_drives_the_deploy_script() -> None:
+    body = _make_target_body("nightly-scan-refs")
+    assert "$(DEPLOY_SCRIPT)" in body and "scan-refs" in body
+
+
 def test_gate_does_not_include_sbom_scan() -> None:
     """The first Trivy/SBOM scan must not block PR CI or `make gate`."""
     assert "sbom-scan" not in _make_target_body("gate")
@@ -472,3 +617,23 @@ def test_nightly_is_scheduled_and_manually_dispatchable() -> None:
     triggers = _workflows.triggers("nightly.yml")
     assert triggers["schedule"], "nightly.yml must carry a cron schedule"
     assert "workflow_dispatch" in triggers
+
+
+def test_makefile_every_target_is_declared_phony() -> None:
+    """Every command target in the Makefile appears in `.PHONY:` and vice versa."""
+    defined = _makefile.defined_targets()
+    phony = _makefile.phony_targets()
+    assert defined - phony == set(), f"Missing from .PHONY: {sorted(defined - phony)}"
+    assert phony - defined == set(), f"Stale .PHONY entries: {sorted(phony - defined)}"
+
+
+def test_makefile_live_secrets_target_enables_integration_gate() -> None:
+    """The live secrets Make target must set RUN_INTEGRATION=1 alongside its target gate."""
+    body = _make_target_body("gcp-secrets")
+    assert "RUN_INTEGRATION=1" in body
+    assert "RUN_GCP_SECRETS=1" in body
+
+
+def test_numpy_regression_job_delegates_to_make() -> None:
+    """The real-NumPy CI job delegates its test invocation to `make numpy-regression`."""
+    assert _step_run_commands(_ci_jobs()["numpy-regression"]) == ["make numpy-regression"]

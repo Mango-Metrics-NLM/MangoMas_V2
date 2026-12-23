@@ -10,7 +10,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import sys
 import time
+import types
+from collections.abc import AsyncGenerator
+from dataclasses import dataclass
 from typing import Any
 
 import pytest
@@ -20,11 +24,12 @@ from mangomas.adapters.llm.vertex import (
     VertexError,
 )
 from mangomas.adapters.llm.vertex._client import _translate_vertex_error
+from mangomas.adapters.llm.vertex._messages import _aiter, _extract_text
 from mangomas.config import DEFAULT_VERTEX_LOCATION
 from mangomas.core.agent import Message
 from mangomas.errors import LLMBadResponse, LLMTimeout, LLMUnavailable
 from tests.constants import TEST_MAX_TOKENS_OVERRIDE
-from tests.fakes import FakeVertexGenerativeModel
+from tests.fakes import FakeVertexGenerativeModel, _FakeGenerationResponse
 
 _TEST_PROJECT = "unit-test-project"
 _TEST_MODEL = "gemini-fake"
@@ -390,6 +395,63 @@ async def test_aclose_with_owned_client_calls_close_if_present() -> None:
     assert fake.closed is True
 
 
+async def test_constructor_owns_the_client_it_builds_itself(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """No injected client → the adapter builds one and owns its lifecycle.
+
+    The SDK-backed builder is replaced at the class seam so the ownership
+    flag — the only thing this test is about — is observed on the real
+    constructor path rather than flipped by hand.
+    """
+    fake = FakeVertexGenerativeModel()
+
+    def _build(self: VertexClient, **_: Any) -> FakeVertexGenerativeModel:  # noqa: ARG001
+        return fake
+
+    monkeypatch.setattr(VertexClient, "_init_real_client", _build)
+    client = VertexClient(
+        project_id=_TEST_PROJECT, location=DEFAULT_VERTEX_LOCATION, model=_TEST_MODEL
+    )
+    assert client._client is fake
+    assert client._owns_client is True
+    await client.aclose()
+    assert fake.closed is True
+
+
+async def test_aclose_on_an_owned_client_without_a_close_hook_is_a_no_op() -> None:
+    """A real ``GenerativeModel`` exposes neither ``aclose`` nor ``close``."""
+    client, _ = _make_client()
+    client._owns_client = True
+    client._client = object()
+    await client.aclose()  # nothing to call, nothing to raise
+
+
+async def test_aclose_calls_a_synchronous_close_without_awaiting_it() -> None:
+    """A plain ``close()`` (no awaitable result) is called once and not awaited."""
+    calls: list[str] = []
+
+    class _SyncClosable:
+        def close(self) -> None:
+            calls.append("close")
+
+    client, _ = _make_client()
+    client._owns_client = True
+    client._client = _SyncClosable()
+    await client.aclose()
+    assert calls == ["close"]
+
+
+def test_extract_text_maps_a_missing_text_attribute_to_empty() -> None:
+    """``.text`` absent (not raising) reads as an empty reply, not ``"None"``."""
+    assert _extract_text(object()) == ""
+
+
+async def test_aiter_normalises_a_plain_iterable() -> None:
+    """A fake that streams a list is drained like the SDK's async iterator."""
+    assert [item async for item in _aiter(["a", "b"])] == ["a", "b"]
+
+
 # ── Lazy import behaviour ───────────────────────────────────────────────────
 
 
@@ -536,3 +598,251 @@ def test_build_contents_real_sdk_branch() -> None:
     assert out[0].parts[0].text == "hi"
     assert out[1].role == "user"
     assert out[1].parts[0].text == "[system] be terse"
+
+
+# ── ``.text`` that raises, and failures while draining a stream ─────────────
+# The real SDK's ``GenerationResponse.text`` raises ``ValueError`` when the
+# response has no usable candidate (safety-blocked, zero or several
+# candidates); ``getattr(..., None)`` only absorbs ``AttributeError``.
+# Mutations (proved while writing): removing the ``except ValueError`` in
+# ``_extract_text`` makes the two ``VertexError`` tests fail with the raw
+# ``ValueError``; removing the mid-drain ``except Exception`` makes the last
+# test fail with the raw synthesised SDK exception.
+
+
+class _BlockedResponse:
+    """Mimics the SDK response whose ``.text`` property raises."""
+
+    @property
+    def text(self) -> str:
+        raise ValueError("Response has no candidates (finish_reason: SAFETY)")
+
+
+@dataclass
+class _BlockedModel:
+    stream: bool = False
+    calls: int = 0
+
+    async def generate_content_async(self, *_: Any, **__: Any) -> Any:
+        self.calls += 1
+        if self.stream:
+            return self._chunks()
+        return _BlockedResponse()
+
+    async def _chunks(self) -> AsyncGenerator[Any, None]:
+        yield _FakeGenerationResponse(text="first")
+        yield _BlockedResponse()
+
+
+@dataclass
+class _MidStreamFailureModel:
+    exc: Exception
+
+    async def generate_content_async(self, *_: Any, **__: Any) -> Any:
+        return self._chunks()
+
+    async def _chunks(self) -> AsyncGenerator[Any, None]:
+        yield _FakeGenerationResponse(text="first")
+        raise self.exc
+
+
+def _vertex(model: Any) -> VertexClient:
+    return VertexClient(
+        project_id=_TEST_PROJECT, location=DEFAULT_VERTEX_LOCATION, model=_TEST_MODEL, client=model
+    )
+
+
+async def test_complete_maps_a_blocked_response_to_vertex_error() -> None:
+    with pytest.raises(VertexError) as excinfo:
+        await _vertex(_BlockedModel()).complete([Message(role="user", content="hi")])
+    assert str(excinfo.value) == "Vertex AI returned no usable candidate"
+    assert excinfo.value.detail.startswith("ValueError: ")
+
+
+async def test_stream_maps_a_blocked_chunk_to_vertex_error_after_earlier_tokens() -> None:
+    client = _vertex(_BlockedModel(stream=True))
+    received: list[str] = []
+    with pytest.raises(VertexError):
+        stream = await client.stream([Message(role="user", content="hi")])
+        async for tok in stream:
+            received.append(tok)
+    assert received == ["first"]
+
+
+async def test_stream_translates_sdk_exception_raised_mid_drain(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.ERROR, logger="mangomas.adapters.llm.vertex._client")
+    exc = _make_vertex_exception("google.api_core.exceptions.ServiceUnavailable")
+    client = _vertex(_MidStreamFailureModel(exc=exc))
+    received: list[str] = []
+    with pytest.raises(LLMUnavailable):
+        stream = await client.stream([Message(role="user", content="hi")])
+        async for tok in stream:
+            received.append(tok)
+    assert received == ["first"]
+    record = next(r for r in caplog.records if r.getMessage() == "Vertex stream failed mid-drain")
+    assert record.error_type == "ServiceUnavailable"  # type: ignore[attr-defined]
+
+
+def _make_genai_error(name: str, code: int, message: str = "genai boom") -> Exception:
+    cls = type(name, (Exception,), {"__module__": "google.genai.errors"})
+    instance = cls(message)
+    instance.code = code
+    assert isinstance(instance, Exception)
+    return instance
+
+
+@pytest.mark.parametrize(
+    ("name", "code", "expected_cls"),
+    [
+        ("ClientError", 400, VertexError),
+        ("ClientError", 404, LLMBadResponse),
+        ("ClientError", 408, LLMTimeout),
+        ("ClientError", 429, LLMUnavailable),
+        ("ServerError", 503, LLMUnavailable),
+        ("ServerError", 504, LLMTimeout),
+        ("APIError", 403, VertexError),
+        ("APIError", 502, LLMUnavailable),
+    ],
+)
+def test_translate_vertex_error_handles_google_genai_errors(
+    name: str, code: int, expected_cls: type
+) -> None:
+    exc = _make_genai_error(name, code)
+    translated = _translate_vertex_error(exc, project=_TEST_PROJECT)
+    assert isinstance(translated, expected_cls), (name, code, type(translated))
+
+
+async def test_vertex_chat_and_embeddings_coexist_across_locations_without_global_init(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Chat (``global``) and embeddings (``us-central1``) must hold isolated clients."""
+    from mangomas.adapters.embeddings.vertex import VertexEmbeddingClient  # noqa: PLC0415
+
+    created_clients: list[dict[str, Any]] = []
+    closed_events: list[str] = []
+
+    class _FakeGenAIClient:
+        def __init__(self, **kwargs: Any) -> None:
+            self.kwargs = kwargs
+            self.closed = False
+            self.aio = _FakeAsyncHandle(self)
+            created_clients.append(kwargs)
+
+        def close(self) -> None:
+            self.closed = True
+            closed_events.append(f"sync:{self.kwargs['location']}")
+
+    class _FakeAsyncModels:
+        def __init__(self, parent: _FakeGenAIClient) -> None:
+            self._parent = parent
+
+        async def generate_content(self, *, model: str, contents: Any, config: Any = None) -> Any:
+            _ = (model, contents, config)
+            return types.SimpleNamespace(text=f"from:{self._parent.kwargs['location']}")
+
+        async def generate_content_stream(
+            self, *, model: str, contents: Any, config: Any = None
+        ) -> Any:
+            _ = (model, contents, config)
+
+            async def _gen() -> Any:
+                yield types.SimpleNamespace(text=f"stream:{self._parent.kwargs['location']}")
+
+            return _gen()
+
+        async def embed_content(self, *, model: str, contents: Any, config: Any = None) -> Any:
+            _ = (model, config)
+            return types.SimpleNamespace(
+                embeddings=[types.SimpleNamespace(values=[0.25, 0.75]) for _ in contents]
+            )
+
+    class _FakeAsyncHandle:
+        def __init__(self, parent: _FakeGenAIClient) -> None:
+            self._parent = parent
+            self.models = _FakeAsyncModels(parent)
+
+        async def aclose(self) -> None:
+            closed_events.append(f"aio:{self._parent.kwargs['location']}")
+
+    fake_types = types.ModuleType("google.genai.types")
+    fake_types.Content = lambda **kw: kw  # type: ignore[attr-defined]
+    fake_types.Part = types.SimpleNamespace(from_text=lambda *, text: {"text": text})  # type: ignore[attr-defined]
+    fake_types.GenerateContentConfig = lambda **kw: kw  # type: ignore[attr-defined]
+    fake_types.HttpOptions = lambda **kw: kw  # type: ignore[attr-defined]
+
+    fake_genai = types.ModuleType("google.genai")
+    fake_genai.Client = _FakeGenAIClient  # type: ignore[attr-defined]
+    fake_genai.types = fake_types  # type: ignore[attr-defined]
+
+    fake_google = types.ModuleType("google")
+    fake_google.genai = fake_genai  # type: ignore[attr-defined]
+
+    def _forbid_global_init(*_args: Any, **_kwargs: Any) -> None:
+        raise AssertionError("vertexai.init must not mutate process-global state")
+
+    poison_vertexai = types.ModuleType("vertexai")
+    poison_vertexai.init = _forbid_global_init  # type: ignore[attr-defined]
+
+    monkeypatch.setitem(sys.modules, "google", fake_google)
+    monkeypatch.setitem(sys.modules, "google.genai", fake_genai)
+    monkeypatch.setitem(sys.modules, "google.genai.types", fake_types)
+    monkeypatch.setitem(sys.modules, "vertexai", poison_vertexai)
+
+    chat = VertexClient(
+        project_id=_TEST_PROJECT,
+        location="global",
+        model="gemini-3.5-flash-lite",
+    )
+    embedder = VertexEmbeddingClient(
+        project_id=_TEST_PROJECT,
+        location="us-central1",
+        model="text-embedding-004",
+    )
+
+    try:
+        assert [entry["location"] for entry in created_clients] == ["global", "us-central1"]
+        assert await chat.complete([Message(role="user", content="hi")]) == "from:global"
+        streamed = [tok async for tok in await chat.stream([Message(role="user", content="hi")])]
+        assert streamed == ["stream:global"]
+        assert await embedder.embed_batch(["hello"]) == [[0.25, 0.75]]
+    finally:
+        await chat.aclose()
+        await embedder.aclose()
+
+    assert "aio:global" in closed_events
+    assert "aio:us-central1" in closed_events
+
+
+async def test_close_genai_client_handles_async_and_missing_handles() -> None:
+    """``close_genai_client`` covers sync/error ``aio.aclose``, async ``close``, and no-ops."""
+    from mangomas.adapters._genai import close_client_handle, close_genai_client  # noqa: PLC0415
+
+    events: list[str] = []
+
+    class _SyncAioAndAsyncClose:
+        def __init__(self) -> None:
+            self.aio = types.SimpleNamespace(aclose=lambda: events.append("sync_aio"))
+
+        async def close(self) -> None:
+            events.append("async_close")
+
+    class _FailingAioWithSyncClose:
+        def __init__(self) -> None:
+            async def _boom() -> None:
+                events.append("failing_aio")
+                raise RuntimeError("aio close failure")
+
+            self.aio = types.SimpleNamespace(aclose=_boom)
+
+        def close(self) -> None:
+            events.append("sync_close_after_error")
+
+    await close_genai_client(_SyncAioAndAsyncClose())
+    with pytest.raises(RuntimeError, match="aio close failure"):
+        await close_genai_client(_FailingAioWithSyncClose())
+    await close_genai_client(types.SimpleNamespace(aio=object()))
+    await close_genai_client(object())
+    await close_client_handle(object())
+    assert events == ["sync_aio", "async_close", "failing_aio", "sync_close_after_error"]

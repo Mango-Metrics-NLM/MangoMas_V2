@@ -34,7 +34,7 @@ EXPECTED_CLI_COMMANDS: tuple[str, ...] = (
 # make the set churn without protecting anything a script depends on.
 EXPECTED_CLI_PARAMS: dict[str, tuple[str, ...]] = {
     "agents": (),
-    "chat": ("--agent", "--system", "--verbose", "<message>"),
+    "chat": ("--agent", "--profile", "--system", "--verbose", "<message>"),
     "eval": (
         "--agent",
         "--allow-new-failures",
@@ -48,6 +48,7 @@ EXPECTED_CLI_PARAMS: dict[str, tuple[str, ...]] = {
         "--max-mean-score-drop",
         "--max-pass-rate-drop",
         "--min-mean-score",
+        "--min-pass-pow-k",
         "--min-pass-rate",
         "--no-allow-new-failures",
         "--no-fail-fast",
@@ -57,6 +58,7 @@ EXPECTED_CLI_PARAMS: dict[str, tuple[str, ...]] = {
         "--parallelism",
         "--scorer",
         "--target",
+        "--trials",
         "--verbose",
     ),
     "history": ("--limit", "--verbose"),
@@ -64,7 +66,7 @@ EXPECTED_CLI_PARAMS: dict[str, tuple[str, ...]] = {
     "rag ingest": ("--verbose", "<path>"),
     "rag query": ("--top-k", "--verbose", "<text>"),
     "workflow": (),
-    "workflow run": ("--definition", "--verbose", "<message>"),
+    "workflow run": ("--definition", "--profile", "--verbose", "<message>"),
     "workflow validate": ("--definition", "--verbose"),
 }
 

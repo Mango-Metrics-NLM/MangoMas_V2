@@ -29,7 +29,7 @@ mangomas chat "hello"
 # Tests (unit; addopts supply --cov + the global 95 % floor)
 python -m pytest --tb=short -q
 
-# Integration tests (requires LM Studio running)
+# Integration tests (hermetic in-process ASGI; no LM Studio needed — CI runs them)
 $env:RUN_INTEGRATION='1' ; python -m pytest tests/integration --no-cov -q
 
 # Lint (auto-fix)
@@ -49,7 +49,8 @@ frontmatter,
 protected-paths, test, per-package coverage, bridge coverage, contracts
 coverage, scripts coverage)
 in `gate`'s own order — which is **not** CI's: the `lint` job runs `frontmatter`
-before `typecheck`/`lint-imports`, `gate` runs it after. Note `protected-paths`
+before `typecheck`/`lint-imports`, `gate` runs it after. `gate` also runs the two
+deterministic eval lanes, `eval-selfcheck` and `eval-lanes` (spec-0045). Note `protected-paths`
 runs locally too, not only in CI; `make help` lists the rest. Prefer it
 over retyping paths: CI's lint surface is
 `src tests scripts eval_harness_bridge/src mango-integration-contracts/src`, which is wider than the
@@ -78,6 +79,7 @@ src/mangomas/
 │   ├── planner.py      PlannerAgent (ExecutionPlan structured output)
 │   └── reviewer.py     ReviewerAgent (ReviewResult structured output)
 ├── adapters/
+│   ├── _genai.py        Shared google.genai Client lifecycle + async/sync close helpers
 │   ├── _http_errors.py  Shared httpx → typed-error translator (llm + embeddings)
 │   ├── _vertex_errors.py Shared Vertex qualname error matrix (llm + embeddings)
 │   ├── _openai_client.py OpenAICompatHTTPClient — shared httpx lifecycle base
@@ -95,7 +97,7 @@ src/mangomas/
 │   └── retrieval.py    Retriever + RetrievalTool (satisfies Tool)
 ├── workflow/       Declarative workflow-graph layer (opt-in; spec 0005)
 │   ├── graph.py        Frozen node models + WorkflowNode union + WorkflowGraph
-│   ├── predicate.py    PredicateSpec + compile_predicate → sync AcceptanceFn
+│   ├── predicate/      PredicateSpec + compile_predicate → sync AcceptanceFn (package; `_client.py` behind the facade)
 │   ├── registry.py     node_registry + resolve_executor
 │   ├── nodes/_factory.py make_node_factory — shared typed factory + guard
 │   ├── executor.py     NodeExecutor protocol + execute_workflow driver
@@ -110,13 +112,15 @@ src/mangomas/
 ├── api/
 │   ├── app.py          FastAPI app factory (lifespan, middleware installation)
 │   ├── errors.py       Error-status mapping, error-envelope builder
-│   ├── models.py       DTO models (WorkflowRunRequest, WorkflowValidateRequest/Response)
+│   ├── models.py       DTO models (WorkflowRunRequest, WorkflowValidateRequest/Response,
+│   │                   LLMProfileSummary / LLMProfilesResponse)
 │   ├── middleware/     MaxBodySize, ConcurrencyLimit, Tenancy, AccessLog
 │   │                   (ADR-0019 facade; install order unchanged)
 │   └── routes/         Endpoint routers by resource
 │       ├── agents.py   invoke, stream endpoints (dispatches to orchestrator)
-│       ├── system.py   /healthz + /health, /readyz + /ready, GET /agents
-│       └── workflows.py /workflows/run, /workflows/validate endpoints
+│       ├── system.py   /health + /healthz, /ready + /readyz, GET /agents
+│       ├── workflows.py /workflows/run, /workflows/validate endpoints
+│       └── llm.py      GET /llm/profiles — secret-free provider-profile roster (spec-0040)
 ├── cli/            Typer CLI, one module per dependency layer behind a
 │                   permanent facade (ADR-0019 / spec-0015 R1):
 │   ├── main.py         FACADE — re-exports + the `python -m` entry block
@@ -124,9 +128,12 @@ src/mangomas/
 │   ├── _runtime.py     _build / _close_orchestrator seam + win32 stdout
 │   ├── exit_codes.py   EXIT_RUNTIME_ERROR / EXIT_CONFIG_ERROR / EVAL_GATE_EXIT_CODE
 │   └── commands/       chat (agents/chat/history), eval + _eval_config, rag, workflow
-├── harness/        Claude Code harness/hook governance (opt-in; ADR-0021)
-│   ├── governance.py   PROTECTED_PATHS + BREAKING-CHANGE marker aliases (pyproject.toml-sourced)
-│   └── config_audit.py ConfigChange hook decision table
+├── harness/        Claude Code + runtime containment governance (opt-in; ADR-0021, ADR-0039, ADR-0040)
+│   ├── governance.py    PROTECTED_PATHS + BREAKING-CHANGE marker aliases (pyproject.toml-sourced)
+│   ├── config_audit.py  ConfigChange hook decision table
+│   ├── tool_policy.py   Fail-closed ToolEffects + JSON-Schema argument validation (Ring 1)
+│   ├── repair_sandbox.py Loopback LLM, staging-path containment, scrubbed oracle promotion (Ring 2)
+│   └── isolation/       OracleIsolationBackend protocol + Docker/WSL2/none backends
 ├── composition/    Composition root — wires settings → adapters → orchestrator
 ├── config/         Pydantic-settings, one module per domain behind a
 │                   permanent re-export facade (ADR-0019 / spec-0015):
@@ -137,6 +144,7 @@ src/mangomas/
 ├── telemetry/      OpenTelemetry, one module per dependency layer behind a
 │                   permanent facade: _state, logs, exporters (console|gcp),
 │                   tracing, meters, scoped
+├── utils/          Shared helpers: clock seam, exception text, regex flags, LLM usage scope, json_path (NumPy-safe)
 ├── _headers.py     Shared HTTP header sanitization (correlation, tenancy)
 ├── _entry_points.py Shared entry-point iteration for eval plugin discovery
 └── metrics.py      Instrumentation registry (singleton, double-checked lock)
@@ -168,7 +176,7 @@ All settings are env-driven with prefix `MANGOMAS_`:
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `MANGOMAS_ENV` | `local` | Deployment environment label (`local`/`dev`/`prod`) |
+| `MANGOMAS_ENV` | `local` | Deployment environment label (`local`/`dev`/`qa`/`prod`); set per Cloud Run environment by `deploy/environments.yaml` (ADR-0036) |
 | `MANGOMAS_LOG_LEVEL` | `INFO` | Root log level |
 | `MANGOMAS_LOG__FORMAT` | `text` | Log line format (`json` \| `text`) — note `.claude/settings.json` exports `json` for Claude Code sessions; that is a session override, not the code default |
 | `MANGOMAS_LOG__BODY_TRUNCATE` | `512` | Max chars of request/response body in access logs |
@@ -176,6 +184,7 @@ All settings are env-driven with prefix `MANGOMAS_`:
 | `MANGOMAS_LLM__BASE_URL` | `http://localhost:1234/v1` | LM Studio endpoint |
 | `MANGOMAS_LLM__MODEL` | `local-model` | Model id |
 | `MANGOMAS_LLM__ALLOWED_MODELS` | `[]` | Approved-model roster; empty = unconstrained. A non-empty list must include `MODEL` itself (ADR-0033) |
+| `MANGOMAS_LLM__PROVIDER_ALLOWLIST` | `[]` | Approved-provider roster covering the base client **and every `MANGOMAS_LLM_PROFILES__*` profile**; empty = unconstrained. `["lmstudio"]` is the local-only configuration; a disallowed provider fails `Settings` parse, so it is never built. Governs the LLM seam only (ADR-0033; spec-0040) |
 | `MANGOMAS_LLM__TEMPERATURE` | `0.2` | Sampling temperature |
 | `MANGOMAS_LLM__API_KEY` | `lm-studio` | LM Studio bearer (placeholder) |
 | `MANGOMAS_LLM__TIMEOUT_SECONDS` | `60.0` | httpx timeout for LLM calls |
@@ -196,7 +205,7 @@ All settings are env-driven with prefix `MANGOMAS_`:
 | `MANGOMAS_SECRETS__DEFAULT_VERSION` | `latest` | Secret version used when a ref names none |
 | `MANGOMAS_API__HOST` | `0.0.0.0` | Bind address for `uvicorn` |
 | `MANGOMAS_API__PORT` | `8000` | Bind port |
-| `MANGOMAS_API__READY_TIMEOUT_SECONDS` | `2.0` | `/readyz` LLM-ping budget |
+| `MANGOMAS_API__READY_TIMEOUT_SECONDS` | `2.0` | `/ready` (`/readyz` alias) LLM-ping budget |
 | `MANGOMAS_API__CORS_ALLOW_ORIGINS` | `[]` | Opt-in CORS allow-list; empty → `CORSMiddleware` not installed |
 | `MANGOMAS_API__CORS_ALLOW_METHODS` | `["*"]` | CORS methods (used only when origins non-empty) |
 | `MANGOMAS_API__CORS_ALLOW_HEADERS` | `["*"]` | CORS headers (used only when origins non-empty) |
@@ -204,7 +213,7 @@ All settings are env-driven with prefix `MANGOMAS_`:
 | `MANGOMAS_API__HISTORY_DEFAULT_LIMIT` | `10` | Default page size for `GET /history` |
 | `MANGOMAS_API__HISTORY_MAX_LIMIT` | `1000` | Hard cap on the history `limit` query param |
 | `MANGOMAS_API__MAX_BODY_BYTES` | `0` | Max request body bytes (`0` = off; 413 when exceeded; ADR-0015) |
-| `MANGOMAS_API__MAX_CONCURRENT_REQUESTS` | `0` | Max in-flight requests (`0` = off; 503 when saturated; ADR-0015) |
+| `MANGOMAS_API__MAX_CONCURRENT_REQUESTS` | `0` | Max in-flight requests (`0` = off; 503 when saturated; the probe routes in `api.health.PROBE_PATHS` are never capped; ADR-0015) |
 | `MANGOMAS_AUTH__ENABLED` | `false` | Enforce bearer / API-key auth on data + execution routes (ADR-0014) |
 | `MANGOMAS_AUTH__SECRET_REF` | _(none)_ | `SecretsProvider` ref resolving to the expected API token (required when enabled) |
 | `MANGOMAS_TENANCY__ENABLED` | `false` | Tenant-scoped conversation storage via a row filter (ADR-0017). **Storage partitioning, not access control** — the header is client-asserted and unbound to any credential (ADR-0033) |
@@ -232,11 +241,12 @@ All settings are env-driven with prefix `MANGOMAS_`:
 | `MANGOMAS_VECTOR__PERSIST_DIR` | `./data/chroma` | Chroma persistent dir |
 | `MANGOMAS_VECTOR__COLLECTION` | `mangomas` | Collection name |
 | `MANGOMAS_VECTOR__TOP_K` | `5` | Default retrieval depth |
+| `MANGOMAS_VECTOR__MAX_TOP_K` | `50` | Ceiling on any per-call depth (tool argument or `search(top_k=)`); validated `>= 1` and `>= TOP_K` |
 | `MANGOMAS_RAG__CHUNK_WORDS` | `800` | Chunk size (words) |
 | `MANGOMAS_RAG__CHUNK_OVERLAP` | `120` | Overlap (words); validated `< chunk_words` |
 | `MANGOMAS_EVAL__AGENT` | `chat` | Agent the default `agent` target dispatches |
 | `MANGOMAS_EVAL__DATASET_PATH` | _(none)_ | Default dataset path when `-d` is omitted |
-| `MANGOMAS_EVAL__SCORER` | `exact_match` | Scorer name (`exact_match`/`regex_match`/`contains`/`json_keys`/`llm_judge`/`embedding`/`cost_budget`) |
+| `MANGOMAS_EVAL__SCORER` | `exact_match` | Scorer name (`exact_match`/`regex_match`/`contains`/`json_keys`/`json_field`/`tool_trajectory`/`composite`/`llm_judge`/`embedding`/`cost_budget`) |
 | `MANGOMAS_EVAL__SCORER_OPTIONS` | `{}` | Per-scorer options keyed by scorer name |
 | `MANGOMAS_EVAL__TARGET` | `agent` | Eval target (`agent`/`pipeline`/`fan_out`/`echo`) resolved via `target_registry` |
 | `MANGOMAS_EVAL__TARGET_OPTIONS` | `{}` | Per-target options keyed by target name (e.g. `{"pipeline": {"agents": [...]}}`) |
@@ -247,16 +257,25 @@ All settings are env-driven with prefix `MANGOMAS_`:
 | `MANGOMAS_EVAL__MIN_PASS_RATE` | _(none)_ | Gate threshold on `passed/size` `[0,1]` |
 | `MANGOMAS_EVAL__FAIL_ON_ERROR` | `false` | Gate fails if any row errored |
 | `MANGOMAS_EVAL__MAX_MEAN_COST_USD` | _(none)_ | Gate threshold on `mean_cost_usd` in USD (not `[0,1]`; off when unset) |
+| `MANGOMAS_EVAL__MIN_PASS_POW_K` | _(none)_ | Reliability gate threshold on `EvalReport.pass_pow_k` `[0,1]`; **fails closed** when the run has `TRIALS < 2` (spec-0046) |
+| `MANGOMAS_EVAL__JUDGE_CALIBRATION_PATH` | _(none)_ | JSON calibration record for `llm_judge` (judge model, date, n, Cohen's κ / Spearman ρ, self-preference). Unset, stale, for another model or below the floors → judge scores are **reported but excluded from the gate verdict** (spec-0047 / reliability plan C2) |
+| `MANGOMAS_EVAL__JUDGE_CALIBRATION_MAX_AGE_DAYS` | `180` | A record older than this is stale (`>= 1`) |
+| `MANGOMAS_EVAL__JUDGE_MIN_KAPPA` | `0.8` | Calibration floor on Cohen's κ `[0,1]`; κ **or** ρ at its floor suffices |
+| `MANGOMAS_EVAL__JUDGE_MIN_RHO` | `0.85` | Calibration floor on Spearman ρ `[0,1]` |
+| `MANGOMAS_EVAL__JUDGE_MIN_SAMPLE_SIZE` | `200` | Minimum labelled rows behind a record (`>= 1`) |
+| `MANGOMAS_EVAL__JUDGE_PROFILE` | _(none)_ | Named `MANGOMAS_LLM_PROFILES__*` profile `llm_judge` grades through instead of the shared client (the system under test); the record must then name that profile's model. Unknown profile → exit 2 (spec-0048) |
 | `MANGOMAS_EVAL__BASELINE_PATH` | _(none)_ | Baseline report JSON to diff against (regression gating) |
 | `MANGOMAS_EVAL__MAX_MEAN_SCORE_DROP` | _(none)_ | Regression gate: max allowed `mean_score` drop vs baseline `[0,1]` |
 | `MANGOMAS_EVAL__MAX_PASS_RATE_DROP` | _(none)_ | Regression gate: max allowed `pass_rate` drop vs baseline `[0,1]` |
 | `MANGOMAS_EVAL__ALLOW_NEW_FAILURES` | `true` | Regression gate: fail (exit 3) on rows that passed in baseline but fail now when `false` |
 | `MANGOMAS_EVAL__SINKS` | `["console"]` | Result sinks (`console`/`json_file`/`sqlite_results`/`webhook`/`langfuse`) |
 | `MANGOMAS_EVAL__SINK_OPTIONS` | `{}` | Per-sink options keyed by sink name |
+| `MANGOMAS_EVAL__SLICE_KEY` | `category` | Row-metadata key the report's per-slice aggregates (`EvalReport.slices`) group by; reporting only, never gated (spec-0045) |
 | `MANGOMAS_EVAL__OUTPUT_DIR` | `eval-output` | Directory for `json_file`/`sqlite_results` artefacts |
 | `MANGOMAS_EVAL__PARALLELISM` | `1` | Concurrent eval rows |
 | `MANGOMAS_EVAL__FAIL_FAST` | `false` | Stop the run on the first errored row |
-| `MANGOMAS_EVAL__SCHEMA_VERSION` | `1` | Forward-compatible eval-config version marker |
+| `MANGOMAS_EVAL__TRIALS` | `1` | Attempts per row (`-k` on the CLI). With `k > 1` a row passes only when **all** `k` attempts pass, so `passed/size` is pass^k; `trial_pass_rate` reports the per-attempt fraction (spec-0046 / reliability plan C1) |
+| `MANGOMAS_EVAL__SCHEMA_VERSION` | `2` | Forward-compatible eval-config version marker |
 | `MANGOMAS_DISCOVERY_ENABLED` | `false` | Enable entry-point discovery of eval scorer/sink/target/source plugins |
 | `MANGOMAS_DISCOVERY_ALLOW_BUILTIN_OVERRIDE` | `false` | Let a discovered eval plugin replace a built-in of the same name; default refuses the collision (ADR-0030) |
 | `MANGOMAS_WORKFLOW__ENABLED` | `false` | Enable declarative workflow-graph dispatch |
@@ -272,13 +291,33 @@ All settings are env-driven with prefix `MANGOMAS_`:
 | `MANGOMAS_SIGNAL__POLICY_SNAPSHOT_HASH` | `sha256:b2fecba717580bca4de7ad91980a40635159aa8adcebf62822ba11e4a8084349` | Default `sha256:` digest of `policy_id:policy_version`; rebinds when only id/version change. **Provenance label, not attestation** — a checksum of two env vars, not of a policy document (ADR-0033) |
 | `MANGOMAS_SIGNAL__HTTP_URL` | _(none)_ | Optional harness ingest URL; JSONL is always written when enabled |
 | `MANGOMAS_SIGNAL__HTTP_TIMEOUT_SECONDS` | `5.0` | Timeout for the optional HTTP sink |
+| `MANGOMAS_REPAIR__ORACLE_ISOLATION` | `none` | Repair-loop oracle isolation policy (`none` \| `required`; `required` fails closed in `composition.repair.build_oracle_isolation` when no sandbox backend is available; spec-0044 / ADR-0040) |
+| `MANGOMAS_REPAIR__ORACLE_BACKEND` | `auto` | Oracle isolation backend (`auto` \| `docker` \| `wsl`; `auto` probes `docker` then `wsl`) |
+| `MANGOMAS_REPAIR__ORACLE_IMAGE` | `mangomas:oracle` | Docker image for `DockerIsolationBackend` (`make oracle-image`, built with the `dev` extra) |
+| `MANGOMAS_REPAIR__ORACLE_TIMEOUT_SECONDS` | `60.0` | Per-run timeout for the repair-loop oracle subprocess |
+| `MANGOMAS_REPAIR__ORACLE_MEMORY_LIMIT` | `512m` | Memory ceiling passed to `docker run --memory` |
+| `MANGOMAS_REPAIR__ORACLE_PIDS_LIMIT` | `128` | Process ceiling passed to `docker run --pids-limit` (`>= 16`) |
+| `MANGOMAS_REPAIR__ORACLE_PROBE_TIMEOUT_SECONDS` | `5.0` | Timeout budget for `OracleIsolationBackend.is_available()` probes |
+| `MANGOMAS_REPAIR__WSL_DISTRO` | `Ubuntu` | WSL2 distribution name for `WslBwrapIsolationBackend` |
+| `MANGOMAS_REPAIR__WSL_PYTHON` | `/usr/bin/python3` | Python interpreter path inside the WSL2 distribution |
 | `MANGOMAS_AGENTS__<NAME>__SYSTEM_PROMPT` | _(none)_ | Per-agent system-prompt override (`AgentSettings.system_prompt`) |
 | `MANGOMAS_AGENTS__<NAME>__TEMPERATURE` | _(none)_ | Per-agent sampling override, forwarded to `LLMClient.complete`/`stream` |
 | `MANGOMAS_AGENTS__<NAME>__MAX_TOKENS` | _(none)_ | Per-agent completion cap, forwarded via the additive `max_tokens` keyword |
 | `MANGOMAS_AGENTS__<NAME>__MAX_TOOL_STEPS` | `5` (`DEFAULT_TOOL_MAX_STEPS`) | `ToolAgent`-only: cap on total LLM calls per request |
+| `MANGOMAS_AGENTS__<NAME>__TOOL_TRACE_ARGUMENTS` | `keys` (`DEFAULT_TOOL_TRACE_ARGUMENTS`) | `ToolAgent`-only: what of each tool call's arguments lands in `response.metadata["tool_calls"]` — `none` \| `keys` (names + `sha256:` digests) \| `full` (verbatim; unsafe for secrets). The trace is persisted with the turn and read by the `tool_trajectory` eval scorer (spec-0045) |
 | `MANGOMAS_AGENTS__<NAME>__HISTORY_LIMIT` | `10` (`DEFAULT_SUMMARIZE_HISTORY_LIMIT`) | `SummarizeAgent`-only: persisted turns loaded into the summary context |
 | `MANGOMAS_AGENTS__<NAME>__VALIDATE_OUTPUT` | false (`DEFAULT_VALIDATE_OUTPUT`) | Structured-output agents (`planner`/`reviewer`) only: validate the JSON reply against the agent's schema after `handle`; `LLMBadResponse` on mismatch. Streaming is untouched |
 | `MANGOMAS_AGENTS__<NAME>__MODEL_OVERRIDE` | _(none)_ | Per-agent model, same provider as `MANGOMAS_LLM__PROVIDER`. Resolved via a dedicated `LLMClient` in `ctx.extras["agent_llm_overrides"]`, built by `composition/llm.py::build_agent_llm_overrides` (spec-0028 / ADR-0028) |
+| `MANGOMAS_LLM_PROFILES__<NAME>__PROVIDER` | _(required)_ | Named LLM provider profile (spec-0040 / ADR-0038): registry entry (`lmstudio` \| `vertex`), subject to `MANGOMAS_LLM__PROVIDER_ALLOWLIST`. Every profile is built at startup by `composition/llm.py::build_llm_profiles` into `ctx.extras["llm_profiles"]` and selected per run via `AgentRequest.metadata["llm_profile"]` (precedence: profile > `MODEL_OVERRIDE` > shared client; the name is stamped on `response.metadata["llm_profile"]` and so carries across `dispatch_pipeline` stages). `<NAME>` is lowercased by pydantic-settings |
+| `MANGOMAS_LLM_PROFILES__<NAME>__MODEL` | _(required)_ | Profile model id, subject to `MANGOMAS_LLM__ALLOWED_MODELS` when that roster is non-empty |
+| `MANGOMAS_LLM_PROFILES__<NAME>__BASE_URL` | _(none)_ | Inherits `MANGOMAS_LLM__BASE_URL` when unset |
+| `MANGOMAS_LLM_PROFILES__<NAME>__API_KEY` | _(none)_ | Inherits `MANGOMAS_LLM__API_KEY` only when the profile's provider equals the base provider; otherwise set it (or `SECRET_REF`) per profile |
+| `MANGOMAS_LLM_PROFILES__<NAME>__SECRET_REF` | _(none)_ | `SecretsProvider` ref overriding the profile's `API_KEY`; inherits from `MANGOMAS_LLM__SECRET_REF` only for a same-provider profile |
+| `MANGOMAS_LLM_PROFILES__<NAME>__PROJECT_ID` | _(none)_ | Inherits `MANGOMAS_LLM__PROJECT_ID` when unset (Vertex) |
+| `MANGOMAS_LLM_PROFILES__<NAME>__LOCATION` | _(none)_ | Inherits `MANGOMAS_LLM__LOCATION` when unset (Vertex) |
+| `MANGOMAS_LLM_PROFILES__<NAME>__CREDENTIALS_PATH` | _(none)_ | Inherits `MANGOMAS_LLM__CREDENTIALS_PATH` only for a same-provider profile (Vertex) |
+| `MANGOMAS_LLM_PROFILES__<NAME>__TIMEOUT_SECONDS` | _(none)_ | Inherits `MANGOMAS_LLM__TIMEOUT_SECONDS` when unset |
+| `MANGOMAS_LLM_PROFILES__<NAME>__TEMPERATURE` | _(none)_ | Inherits `MANGOMAS_LLM__TEMPERATURE` when unset |
 
 ---
 
@@ -290,7 +329,7 @@ both `false`), so existing deployments see no behaviour change. Three seams:
 - **`EmbeddingClient`** (`adapters/embeddings/base.py`) — `embed` / `embed_batch`
   / `aclose`. Backends: `LMStudioEmbeddingClient` (httpx POST `{base_url}/embeddings`),
   `SentenceTransformersEmbeddingClient` (in-process, lazy SDK), `VertexEmbeddingClient`
-  (`text-embedding-004`, **ADC only**).
+  (isolated `google.genai.Client`, e.g. `gemini-embedding-001` / `text-embedding-004`, **ADC only**).
 - **`VectorStoreRepository`** (`adapters/vector/base.py`) — primitives only
   (`ids`/`embeddings`/`documents`/`metadatas` + `VectorMatch`), so the vector
   layer never imports `rag/`. `ChromaVectorStore` forces `hnsw:space=cosine` and
@@ -319,7 +358,18 @@ gates the run for CI. Everything is additive and default-OFF. See
 
 - **Scorers** (`eval/scorers/`, registered in `scorer_registry`): `exact_match`,
   `regex_match`, `contains`, `json_keys` (schema-conformance for `planner`/
-  `reviewer` JSON output), `llm_judge`, `embedding`, `cost_budget`.
+  `reviewer` JSON output), `json_field` (ADR-0034 structured acceptance as a
+  scorer), `tool_trajectory` (which tools `ToolAgent` ran, from its
+  `metadata.tool_calls` trace), `composite` (several per row, min/all; `-s`
+  repeatable), `llm_judge` (self-grading; **reported, not gated** unless a
+  `MANGOMAS_EVAL__JUDGE_CALIBRATION_PATH` record covers the judge's model —
+  `EvalReport.judge` carries the status, `GateResult.judge_excluded` says when
+  score thresholds were demoted to a note; spec-0047; options `rubric`,
+  `include_input`, `judge_profile`, fenced replies recovered, and the record
+  pinned to the prompt by `prompt_sha256`; spec-0048), `embedding`,
+  `cost_budget` (measured tier when the adapter reports usage). Spec-0045: `Target.run -> TargetOutcome` carries response
+  metadata to scorers; `EvalReport.run` is provenance, `slices` per-category
+  aggregates; `DatasetRow.expected_error` expresses a must-refuse row.
 - **Targets** (`eval/target.py` + `eval/targets/`, registered in `target_registry`):
   `agent` (default — dispatch one agent), `pipeline`, `fan_out`, and `echo`
   (deterministic baseline). `EvalRunner.run` takes an optional `target=`; the
@@ -344,7 +394,9 @@ gates the run for CI. Everything is additive and default-OFF. See
   `webhook` (httpx POST), and the optional `langfuse` sink (extra
   `mangomas[langfuse]`, lazy-imported, `LANGFUSE_*` env/ADC; `per_row` option
   emits one trace/score per row). Multiple sinks compose under per-sink fault
-  isolation. `--output-json` injects `json_file`.
+  isolation. `--output-json` injects `json_file`; when `sink_options` omits
+  paths, `MANGOMAS_EVAL__OUTPUT_DIR` supplies `<output_dir>/report.json` and
+  `<output_dir>/results.db` (`DEFAULT_SINK_ARTIFACTS`).
 - **Plugins** (`eval/discovery.py`): entry-point groups `mangomas.eval.scorers` /
   `mangomas.eval.sinks` / `mangomas.eval.targets` / `mangomas.eval.dataset_sources`;
   discovered only when `MANGOMAS_DISCOVERY_ENABLED=true`; iterates entry points via
@@ -373,6 +425,7 @@ MangomasError           # base; has .code str, .message, .detail
 ├── MaxStepsExceeded    # code="max_steps_exceeded"; .steps int
 ├── PersistenceError    # code="persistence_error"; file/DB I/O failures
 ├── SecretsResolutionError  # code="secrets_resolution_error"; .ref, .provider (503; strict mode)
+├── StepTimeout         # code="step_timeout"; .agent, .timeout_seconds (504)
 ├── ToolNotFound        # code="tool_not_found"; .name, .available
 └── ToolExecutionError  # code="tool_execution_error"; .tool_name
 ```
@@ -385,10 +438,18 @@ HTTP status mapping is centralised in `api/errors.py::_ERROR_STATUS`.
 
 - **Framework**: `pytest` with `asyncio_mode = "auto"` (no `@pytest.mark.asyncio` needed)
 - **Coverage gate**: `scripts/check_coverage.py` is the single source of truth —
-  95 % global minimum plus per-package floors
-  (`errors`/`registry`/`core`/`secrets`/`correlation`/`tenancy`/`_headers`
-  = 100 %, `adapters` = 85 %, `cognitive`/`eval`/`rag`/`workflow` and the rest = 95 %). The pytest `--cov-fail-under=95` addopt in
-  `pyproject.toml` mirrors the global floor.
+  98 % global minimum plus per-package floors set at the measured value
+  (`errors`/`registry`/`core`/`secrets`/`correlation`/`tenancy`/`_headers`/
+  `utils`/`_entry_points`/`composition`/`cli`/`config`/`telemetry`/`metrics`/
+  `eval`/`workflow`/`harness` = 100 %; `agents`/`api`/`adapters`/`rag`/
+  `cognitive` = 98 %). Scripts are measured separately
+  (`SCRIPTS_FLOOR` = 94 %). `make gpu` (`RUN_GPU=1`) is fail-not-skip CUDA
+  placement. `make guard-probe` proves guards still fire and is not part of
+  `make gate`. The pytest `--cov-fail-under=98` addopt in
+  `pyproject.toml` mirrors the global floor. A `# pragma: no cover` outside
+  a `TYPE_CHECKING` guard must state its reason on the same line
+  (`tests/test_check_coverage.py`); "defensive" is not a reason — write the
+  test or delete the branch.
 - **Fake adapters**: `tests/fakes.py` — `FakeLLM`, `FakeRepository`, `FakeTool`, `FakeMemoryRepository`, `FakeCognitiveSink`
 - **Constants**: `tests.constants` — no magic **domain** values in tests
   (URLs, model ids, env-var names, limits, rosters). Universal literals with
@@ -396,9 +457,10 @@ HTTP status mapping is centralised in `api/errors.py::_ERROR_STATUS`.
   why `PLR2004` is disabled for `tests/*` in `pyproject.toml`. Config-mirroring
   defaults must be **re-exported** (`X as X`), never restated.
 - **No mocking of internal protocols** — use Fake* classes from `fakes.py`
-- **Hypothesis fuzz** tests live in six files — `test_tools.py`, `rag/test_chunker.py`,
-  and `eval/test_{contains,json_keys,regex_match,diff_reports}.py` (all import-guarded,
-  since `hypothesis` is an optional dev dependency)
+- **Hypothesis fuzz** tests — `test_tools.py`, `test_*_properties.py`,
+  `agents/test_structured_fuzz.py`, `rag/test_chunker.py`, the `cognitive/` and
+  `eval/` scorer suites. `hypothesis` is a **required** `dev` extra; profiles
+  (`dev` / `ci`, `HYPOTHESIS_PROFILE`) are registered once in `tests/conftest.py`
 - **Integration tests** in `tests/integration/`; gated by `RUN_INTEGRATION=1`
 
 ---
@@ -461,7 +523,7 @@ under `asyncio.gather`. See spec 0005 / ADR-0011 and
 - **Model** (`workflow/graph.py`) — frozen Pydantic discriminated union;
   metadata-transparent executors, so an all-agent `sequence` equals
   `dispatch_pipeline`.
-- **Predicate** (`workflow/predicate.py`) — `PredicateSpec`
+- **Predicate** (`workflow/predicate/`) — `PredicateSpec`
   (`contains`/`regex`/`json_field`) compiles once to a pure sync `AcceptanceFn`.
   `json_field` (spec-0032 / ADR-0034) binds acceptance to a **parsed** field —
   dotted path, exactly one of `equals`/`at_least`/`at_most`, strict whole-text
@@ -499,5 +561,9 @@ response = await execute_workflow(graph, request, orch=orchestrator)
 | `src/mangomas/cognitive/` | CognitiveSignal producer — default-OFF; must not import harness broker internals |
 | `tests/fakes.py` | Shared test doubles — keep minimal and protocol-accurate |
 
-Paths marked _(protected path)_ are gated by the `lint_agent_frontmatter.py`
-hook: a staged edit requires a `BREAKING-CHANGE` marker in the diff.
+Paths marked _(protected path)_ are gated in CI by
+`scripts/check_protected_paths.py` (`make protected-paths`, ADR-0021/0030): a
+commit range that touches one must carry a `BREAKING-CHANGE: <path> — <why>`
+trailer. The `PreToolUse` hook only *asks* before such an edit; it is advisory.
+Never write `BREAKING-CHANGE: none` — a first token that is not a protected
+path makes the marker *unscoped*, approving every protected path in the range.

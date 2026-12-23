@@ -6,7 +6,9 @@
 # Manager via `valueFrom.secretKeyRef` — never as literal values.
 #
 # Compute contract (ADR-0001): non-root container (baked into the image),
-# $PORT-aware, liveness /healthz + readiness /readyz.
+# $PORT-aware, liveness /health + readiness /ready (Cloud Run known-issues:
+# avoid paths ending in z on the public edge; /healthz + /readyz remain
+# app aliases for local/k8s callers).
 apiVersion: serving.knative.dev/v1
 kind: Service
 metadata:
@@ -36,14 +38,63 @@ spec:
               value: "json"
             - name: MANGOMAS_TELEMETRY__EXPORTER
               value: "gcp"
+            # Every provider selected below carries the settings it requires
+            # (spec-0038): tests/deploy/test_manifest_provider_contract.py
+            # fails when a provider is selected without them, when a name is
+            # not a Settings field, or when the image lacks the provider's
+            # extra. `${PROJECT_ID}` / `${LLM_MODEL}` are render-time
+            # placeholders: the base is never substituted, so EVERY overlay in
+            # environments.yaml restates them (a rendered manifest must contain
+            # no `${`) and deploy.yml supplies the values (PROJECT_ID from the
+            # GCP_PROJECT_ID secret, LLM_MODEL from the VERTEX_MODEL variable).
             - name: MANGOMAS_LLM__PROVIDER
               value: "vertex"
+            - name: MANGOMAS_LLM__PROJECT_ID
+              value: "${PROJECT_ID}"
+            - name: MANGOMAS_LLM__MODEL
+              value: "${LLM_MODEL}"
+            # hrmtrain serves Gemini publisher models on the global endpoint
+            # (regional gemini-3 / 2.5 IDs return 404). Overridable per env.
+            - name: MANGOMAS_LLM__LOCATION
+              value: "global"
             - name: MANGOMAS_DB__PROVIDER
               value: "postgres"
             - name: MANGOMAS_SECRETS__PROVIDER
               value: "gcp"
+            - name: MANGOMAS_SECRETS__PROJECT_ID
+              value: "${PROJECT_ID}"
             - name: MANGOMAS_SECRETS__STRICT
               value: "true"
+            # Safe defaults (spec-0038): the reference manifest is what a new
+            # environment copies, so it must not ship an open, unbounded
+            # service. Auth is on — the token is resolved by the gcp secrets
+            # provider from the Secret Manager secret this ref names (a name,
+            # not a secret) — and request body / in-flight concurrency are
+            # bounded; MAX_CONCURRENT_REQUESTS equals containerConcurrency so
+            # the app never refuses what Cloud Run routes (ADR-0014/0015).
+            - name: MANGOMAS_AUTH__ENABLED
+              value: "true"
+            - name: MANGOMAS_AUTH__SECRET_REF
+              value: "mangomas-api-token"
+            - name: MANGOMAS_API__MAX_BODY_BYTES
+              value: "1048576"
+            - name: MANGOMAS_API__MAX_CONCURRENT_REQUESTS
+              value: "80"
+            # Hardened posture (spec-0045 A4; ADR-0033 keeps the *library*
+            # defaults permissive, so the deploy manifest is where the service
+            # closes them): a caller may not supply its own workflow graph, the
+            # repair-loop oracle refuses to run unisolated, and only the base
+            # model and provider may be selected. ALLOWED_MODELS must contain
+            # MODEL (ADR-0033), hence the same placeholder — every overlay
+            # restates it like the other placeholders.
+            - name: MANGOMAS_WORKFLOW__ALLOW_INLINE_DEFINITION
+              value: "false"
+            - name: MANGOMAS_REPAIR__ORACLE_ISOLATION
+              value: "required"
+            - name: MANGOMAS_LLM__ALLOWED_MODELS
+              value: '["${LLM_MODEL}"]'
+            - name: MANGOMAS_LLM__PROVIDER_ALLOWLIST
+              value: '["vertex"]'
             # Secret material comes from Secret Manager, not literals. Prefer
             # LLMSettings.secret_ref resolved by the gcp secrets provider; this
             # secretKeyRef form is shown for parity with other MANGOMAS_* vars.
@@ -52,9 +103,16 @@ spec:
                 secretKeyRef:
                   name: mangomas-llm-api-key
                   key: latest
+            # The Cloud SQL DSN is a credential (it carries the password), so
+            # it is a secretKeyRef too; dev/qa re-point it in environments.yaml.
+            - name: MANGOMAS_DB__URL
+              valueFrom:
+                secretKeyRef:
+                  name: mangomas-db-url
+                  key: latest
           livenessProbe:
             httpGet:
-              path: /healthz
+              path: /health
               port: 8000
             initialDelaySeconds: 10
             periodSeconds: 30
@@ -62,7 +120,7 @@ spec:
             failureThreshold: 3
           readinessProbe:
             httpGet:
-              path: /readyz
+              path: /ready
               port: 8000
             periodSeconds: 30
             timeoutSeconds: 5

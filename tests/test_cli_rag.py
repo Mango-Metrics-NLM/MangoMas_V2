@@ -12,7 +12,9 @@ from mangomas.agents import ChatAgent
 from mangomas.cli import _runtime as cli_runtime
 from mangomas.cli import main as cli_main
 from mangomas.core import AgentContext, Orchestrator
+from mangomas.errors import ConfigError, LLMUnavailable
 from tests._seam_guards import forbid_real_orchestrator
+from tests.constants import EXIT_CONFIG_ERROR, EXIT_RUNTIME_ERROR
 from tests.fakes import FakeEmbeddingClient, FakeLLM, FakeVectorStore
 
 
@@ -165,3 +167,40 @@ def test_rag_query_top_k_option(monkeypatch: pytest.MonkeyPatch, runner: CliRunn
     assert result.exit_code == 0
     # Only one ranked passage printed.
     assert result.stdout.count("score=") == 1
+
+
+@pytest.mark.parametrize("argv", [["rag", "ingest", "x.txt"], ["rag", "query", "hello"]])
+def test_rag_commands_map_a_config_error_to_the_config_exit_code(
+    monkeypatch: pytest.MonkeyPatch, runner: CliRunner, argv: list[str]
+) -> None:
+    """``rag`` built the orchestrator bare; a misconfigured provider was a traceback."""
+
+    def _boom() -> Orchestrator:
+        raise ConfigError("unknown vector provider")
+
+    monkeypatch.setattr(cli_runtime, "_build", _boom)
+    result = runner.invoke(cli_main.app, argv)
+    assert result.exit_code == EXIT_CONFIG_ERROR
+    assert "Configuration error: unknown vector provider" in result.output
+
+
+def test_rag_ingest_maps_an_embedding_failure_to_a_runtime_error(
+    monkeypatch: pytest.MonkeyPatch, runner: CliRunner, tmp_path: Path
+) -> None:
+    """An embedding backend failure mid-ingest used to escape as a traceback."""
+    orch = Orchestrator(
+        AgentContext(
+            llm=FakeLLM(),
+            repo=None,
+            embeddings=FakeEmbeddingClient(raise_on_batch=LLMUnavailable("embeddings down")),
+            vector_store=FakeVectorStore(),
+        )
+    )
+    monkeypatch.setattr(cli_runtime, "_build", lambda: orch)
+    doc = tmp_path / "a.txt"
+    doc.write_text("one two three", encoding="utf-8")
+
+    result = runner.invoke(cli_main.app, ["rag", "ingest", str(doc)])
+    assert result.exit_code == EXIT_RUNTIME_ERROR
+    assert "RAG ingest failed: embeddings down" in result.output
+    assert not isinstance(result.exception, LLMUnavailable)

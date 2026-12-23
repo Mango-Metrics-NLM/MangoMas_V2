@@ -22,10 +22,11 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import sys
 import time
-from collections.abc import Iterable
 
+import _stdio
+
+from mangomas.cli.exit_codes import EXIT_RUNTIME_ERROR
 from mangomas.composition import build_orchestrator
 from mangomas.config import AgentSettings, Settings, get_settings
 from mangomas.core.agent import AgentRequest, Message
@@ -46,13 +47,6 @@ _LOOP_SYSTEM_PROMPT: str = (
     f"then end your reply with {_LOOP_SENTINEL}."
 )
 
-# Mirrors the CLI's process-level policy (``mangomas.cli._runtime``): Windows
-# falls back to the cp1252 codec whenever stdout is redirected (a pipe, a log
-# file, CI), and cp1252 cannot encode the arrows in the banner below or the
-# em-dashes / smart quotes LLM replies routinely contain.
-_WINDOWS_PLATFORM: str = "win32"
-_STDIO_ENCODING: str = "utf-8"
-_STDIO_ERRORS: str = "replace"
 
 _GRAPH: dict[str, object] = {
     "schema_version": 1,
@@ -86,24 +80,6 @@ _PROMPT: str = (
 
 
 # ── Pretty output helpers ────────────────────────────────────────────────────
-
-
-def _ensure_utf8_stdio(
-    streams: Iterable[object] | None = None, *, platform: str | None = None
-) -> None:
-    """Reconfigure *streams* (default: stdout + stderr) to UTF-8 on Windows.
-
-    Without this the first ``print`` of a non-cp1252 character raised
-    ``UnicodeEncodeError`` before the workflow ran. Streams lacking
-    ``reconfigure`` (already-wrapped or captured ones) are left untouched;
-    other platforms already default to UTF-8 and are not modified.
-    """
-    if (platform if platform is not None else sys.platform) != _WINDOWS_PLATFORM:
-        return
-    for stream in streams if streams is not None else (sys.stdout, sys.stderr):
-        reconfigure = getattr(stream, "reconfigure", None)
-        if reconfigure is not None:
-            reconfigure(encoding=_STDIO_ENCODING, errors=_STDIO_ERRORS)
 
 
 def _hr(title: str) -> None:
@@ -142,7 +118,7 @@ def _with_loop_instruction(settings: Settings) -> Settings:
 
 
 async def _main() -> int:
-    _ensure_utf8_stdio()
+    _stdio.configure_utf8_stdio()
     _hr("Declarative workflow — sequence(agent → fan_out ∥ → loop)")
     graph = load_workflow(json.dumps(_GRAPH))
     print(f"graph: {graph.name}  root={graph.root.kind}")
@@ -161,8 +137,11 @@ async def _main() -> int:
         print(f"\n[workflow] elapsed={elapsed:.2f}s loop={loop_meta}")
         return 0
     except MaxStepsExceeded as exc:
+        # A loop that never converged is a failed run, not a tolerated one: a
+        # zero exit here let a CI step calling this script pass with the
+        # sentinel never emitted. Same code the CLI uses for a runtime failure.
         print(f"[loop] MaxStepsExceeded after {exc.steps} steps — sentinel never emitted.")
-        return 0
+        return EXIT_RUNTIME_ERROR
     finally:
         # Always release the LLM httpx pool — even when execute_workflow raises
         # something other than MaxStepsExceeded (e.g. an adapter/network error).

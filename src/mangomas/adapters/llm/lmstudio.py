@@ -5,19 +5,17 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import AsyncGenerator, AsyncIterator
-from typing import Any, Final
+from typing import TYPE_CHECKING, Any, Final
 
 import httpx
 
-from mangomas.adapters._http_errors import JSON_DECODE_ERRORS
 from mangomas.adapters._openai_client import OpenAICompatHTTPClient
-from mangomas.config import (
-    DEFAULT_ERROR_DETAIL_TRUNCATE,
-    DEFAULT_LLM_TEMPERATURE,
-    DEFAULT_LLM_TIMEOUT_SECONDS,
-)
-from mangomas.core.agent import Message
+from mangomas.config import DEFAULT_LLM_TEMPERATURE, DEFAULT_LLM_TIMEOUT_SECONDS
 from mangomas.errors import LLMBadResponse
+from mangomas.utils.llm_usage import record_call
+
+if TYPE_CHECKING:  # pragma: no cover
+    from mangomas.core.agent import Message
 
 logger = logging.getLogger(__name__)
 
@@ -25,15 +23,6 @@ logger = logging.getLogger(__name__)
 # defined by the OpenAI-compatible streaming spec — promoted to a module-level
 # constant so it is named at every reference site.
 _SSE_DONE_SENTINEL: Final[str] = "[DONE]"
-# A streamed chunk that cannot be decoded or lacks the delta shape is skipped,
-# not raised — including a pathologically nested one (``RecursionError``, via
-# the shared decode vocabulary).
-_SSE_SKIP_ERRORS: Final[tuple[type[Exception], ...]] = (
-    KeyError,
-    IndexError,
-    TypeError,
-    *JSON_DECODE_ERRORS,
-)
 
 
 class LMStudioError(LLMBadResponse):
@@ -72,6 +61,49 @@ class LMStudioClient(OpenAICompatHTTPClient):
         max_tokens: int | None = None,
     ) -> str:
         """Call ``/chat/completions`` and return the first choice's content."""
+        payload = self._payload(messages, temperature=temperature, max_tokens=max_tokens)
+        resp = await self._request(
+            "POST", "/chat/completions", json=payload, log_event="LM Studio request failed"
+        )
+        # ``resp.json()`` sits inside the ``try``: a proxy that answers 200 with
+        # an HTML page is a malformed *upstream* response, not a bug in this
+        # process, so it must surface as the same typed ``LMStudioError`` as a
+        # JSON body of the wrong shape rather than as an untyped 500.
+        # ``body is None`` in the handler below means decoding failed: the cause
+        # is dropped, because ``JSONDecodeError.doc`` holds the whole upstream
+        # body and a chained traceback would print it (C1). Shape errors keep it.
+        body: Any = None
+        try:
+            body = resp.json()
+            content = body["choices"][0]["message"]["content"]
+        # RecursionError: the C JSON scanner's answer to a pathologically
+        # nested body — still a malformed upstream response (spec-0039 D-4).
+        except (KeyError, IndexError, TypeError, ValueError, RecursionError) as exc:
+            raise self._malformed_response(f"{type(exc).__name__}: {exc}", body=body) from (
+                None if body is None else exc
+            )
+        if not isinstance(content, str):
+            # ``null`` content (a refusal or a tool-only turn) used to be
+            # stringified to the literal ``"None"`` and handed to the caller.
+            raise self._malformed_response(
+                f"content is {type(content).__name__}, not str", body=body
+            )
+        # Report the completion to whatever usage scope the caller opened
+        # (spec-0045 B3). LM Studio sends an OpenAI-shaped ``usage`` block;
+        # a missing or malformed one still counts the call, never the tokens.
+        usage = body.get("usage") if isinstance(body, dict) else None
+        record_call(usage if isinstance(usage, dict) else None)
+        return content
+
+    def _payload(
+        self,
+        messages: list[Message],
+        *,
+        temperature: float | None,
+        max_tokens: int | None,
+        stream: bool = False,
+    ) -> dict[str, Any]:
+        """Build the ``/chat/completions`` request body shared by ``complete`` and ``stream``."""
         payload: dict[str, Any] = {
             "model": self._model,
             "messages": [{"role": m.role, "content": m.content} for m in messages],
@@ -79,24 +111,9 @@ class LMStudioClient(OpenAICompatHTTPClient):
         }
         if max_tokens is not None:
             payload["max_tokens"] = max_tokens
-        resp = await self._request(
-            "POST", "/chat/completions", json=payload, log_event="LM Studio request failed"
-        )
-        data = self._json(resp, log_event="Malformed LM Studio response")
-        try:
-            return str(data["choices"][0]["message"]["content"])
-        except (KeyError, IndexError, TypeError) as exc:
-            logger.error(
-                "Malformed LM Studio response",
-                extra={"response_keys": list(data.keys()) if isinstance(data, dict) else []},
-            )
-            # Keep the client-visible message static; the (truncated) body goes
-            # into ``detail`` so an arbitrarily large upstream payload can never
-            # blow out an error envelope or log line (spec 0014 / D2).
-            raise LMStudioError(
-                "Malformed LM Studio response",
-                detail=repr(data)[:DEFAULT_ERROR_DETAIL_TRUNCATE],
-            ) from exc
+        if stream:
+            payload["stream"] = True
+        return payload
 
     async def ping(self) -> None:
         """GET ``/models`` to verify the LM Studio server is reachable."""
@@ -121,14 +138,9 @@ class LMStudioClient(OpenAICompatHTTPClient):
         max_tokens: int | None = None,
     ) -> AsyncGenerator[str, None]:
         """Async generator: yields SSE content tokens from LM Studio."""
-        payload: dict[str, Any] = {
-            "model": self._model,
-            "messages": [{"role": m.role, "content": m.content} for m in messages],
-            "temperature": (self._default_temperature if temperature is None else temperature),
-            "stream": True,
-        }
-        if max_tokens is not None:
-            payload["max_tokens"] = max_tokens
+        payload = self._payload(
+            messages, temperature=temperature, max_tokens=max_tokens, stream=True
+        )
         try:
             stream_cm = self._client.stream(
                 "POST", f"{self._base_url}/chat/completions", json=payload
@@ -143,6 +155,9 @@ class LMStudioClient(OpenAICompatHTTPClient):
                     if yield_value is None:
                         continue
                     if yield_value == "":  # sentinel for [DONE]
+                        # A completed stream is one call; LM Studio sends no
+                        # usage block on this path, so only the call is counted.
+                        record_call(None)
                         return
                     yield yield_value
         except httpx.HTTPError as exc:
@@ -158,8 +173,22 @@ class LMStudioClient(OpenAICompatHTTPClient):
             return ""
         try:
             data = json.loads(chunk_data)
-            content = str(data["choices"][0]["delta"].get("content") or "")
-            return content or None
-        except _SSE_SKIP_ERRORS as exc:
-            logger.debug("Skipping unparseable SSE chunk: %s", exc)
+            delta = data["choices"][0]["delta"]
+        except (KeyError, IndexError, TypeError, json.JSONDecodeError, RecursionError) as exc:
+            logger.debug(
+                "Skipping unparseable SSE chunk: %s",
+                exc,
+                extra={"event": "lmstudio_sse_chunk_skipped"},
+            )
             return None
+        if not isinstance(delta, dict):
+            # `"delta": null` or a string would otherwise raise AttributeError
+            # and abort the whole stream (spec-0039 D-5).
+            logger.debug(
+                "Skipping SSE chunk whose delta is %s",
+                type(delta).__name__,
+                extra={"event": "lmstudio_sse_chunk_skipped"},
+            )
+            return None
+        content = str(delta.get("content") or "")
+        return content or None

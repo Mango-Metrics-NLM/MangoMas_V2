@@ -13,9 +13,10 @@ C4Component
     Component(correlation, "correlation.py", "ContextVar + logging filter", "ContextVar carrying the per-request correlation id; CorrelationFilter injects it into every log record.")
     Component(trace_mw, "TraceMiddleware", "Starlette middleware / OTel", "Opens and closes an OpenTelemetry span per request. Tracer is obtained lazily via trace.get_tracer() to avoid capturing NoopTracer at import time.")
     Component(error_handler, "MangomasError handler", "FastAPI exception handler", "Walks the exception MRO to select the most specific HTTP status code and returns a structured JSON envelope.")
-    Component(health_routes, "Health routes", "FastAPI routes", "GET /healthz (+ /health alias) → liveness. GET /readyz (+ /ready alias) → ReadinessReport from check_ready(). Never authenticated.")
+    Component(health_routes, "Health routes", "FastAPI routes", "GET /health (+ /healthz alias) → liveness. GET /ready (+ /readyz alias) → ReadinessReport from check_ready(orch, timeout_seconds=app.state.ready_timeout_seconds). Prefer non-z paths on Cloud Run (GFE reserves some *z paths). Never authenticated.")
     Component(agent_routes, "Agent + history routes", "FastAPI routes", "GET /agents; POST /agents/{name}/invoke (emits invocation/error/duration metrics); POST /agents/{name}/stream; GET /history (bounded limit). Delegates to Orchestrator.")
-    Component(workflow_routes, "Workflow routes (opt-in)", "FastAPI routes", "POST /workflows/run|validate. Resolve the graph source via the shared resolve_workflow_source, then load_workflow + execute_workflow. Reuse the MangomasError envelope (ConfigError 400 / AgentNotFound 404 / MaxStepsExceeded 422).")
+    Component(llm_routes, "LLM profile routes", "FastAPI routes", "GET /llm/profiles (build_llm_router) → LLMProfilesResponse: name, provider and model per MANGOMAS_LLM_PROFILES__* entry. Never a URL, key or secret ref (spec-0040).")
+    Component(workflow_routes, "Workflow routes (opt-in)", "FastAPI routes", "POST /workflows/run and POST /workflows/validate. Resolve the graph source via the shared resolve_workflow_source, then load_workflow + execute_workflow. Reuse the MangomasError envelope (ConfigError 400 / AgentNotFound 404 / MaxStepsExceeded 422).")
     Component(backpressure_mw, "Backpressure + CORS + auth (opt-in)", "Middleware / dependency", "Default-OFF: MaxBodySizeMiddleware (413), ConcurrencyLimitMiddleware (503, reject-don't-queue), env-driven CORSMiddleware, and require_auth (bearer / X-API-Key via SecretsProvider, fail-closed). Backpressure sits inner of log/trace so rejections are still logged.")
     Component(tenancy_mw, "TenancyMiddleware (opt-in)", "Starlette middleware", "ADR-0017. Reads MANGOMAS_TENANCY__HEADER (default X-Tenant-ID) into the tenancy ContextVar; the storage adapters filter rows on it, so no route signature changes. Not installed when MANGOMAS_TENANCY__ENABLED=false, in which case every row uses the implicit 'default' tenant. Header values pass through the shared sanitize_header_token, the same log-injection / SQL-parameter defence the correlation header uses.")
   }
@@ -30,42 +31,46 @@ C4Component
     Component(eval_runner, "EvalRunner", "Domain service", "Runs each dataset row through a Target, scores it with a Scorer, and aggregates an EvalReport. mean_score averages non-errored rows only; pass_rate keeps errored rows in the denominator. Bounded concurrency via MANGOMAS_EVAL__PARALLELISM.")
     Component(eval_registries, "Four registries", "Registry[T]", "scorer_registry, target_registry, sink_registry, dataset_source_registry — the same Registry[T] the agent/LLM/storage seams use. Built-ins self-register at import; entry-point plugins load only when MANGOMAS_DISCOVERY_ENABLED=true.")
     Component(eval_gate, "evaluate_gate + evaluate_regression_gate", "Pure functions", "Threshold verdict over an EvalReport, and a regression verdict over a diff against a baseline report. Both pure; the CLI maps a failing verdict to exit code 3 (distinct from 1=runtime, 2=config) and only after sinks have emitted.")
-    Component(eval_sinks, "Sinks", "Sink impls", "console, json_file, sqlite_results, webhook, and the optional langfuse sink. Composed under per-sink fault isolation, so one failing sink cannot lose the others' output.")
+    Component(eval_sinks, "Sinks", "Sink impls", "console, json_file, sqlite_results, webhook, and the optional langfuse sink. Composed under per-sink fault isolation, so one failing sink cannot lose the others' output. DEFAULT_SINK_ARTIFACTS + MANGOMAS_EVAL__OUTPUT_DIR supply <output_dir>/report.json and <output_dir>/results.db defaults when explicit paths are omitted.")
   }
 
   Container_Boundary(harness_boundary, "Harness governance (src/mangomas/harness/ + scripts/) — opt-in") {
     Component(governance, "governance.py", "Policy module", "PROTECTED_PATHS and the BREAKING-CHANGE marker aliases, read from pyproject.toml's [tool.mangomas.governance] table — one source of truth shared with both scripts below.")
     Component(config_audit, "config_audit.py", "Decision table", "Evaluates a ConfigChange hook event against MANGOMAS_HARNESS__CONFIG_AUDIT_MODE (off | audit | block) for edits to .claude/settings*.json.")
     Component(protected_paths_gate, "check_protected_paths.py", "CI gate — authoritative", "Reads git diff/log between the PR base and head, state an in-session agent cannot rewrite. This is the real enforcement of the BREAKING-CHANGE trailer.")
-    Component(frontmatter_lint, "lint_agent_frontmatter.py", "Linter + hook modes", "Pydantic-validated lint of .claude/agents and .claude/skills frontmatter, plus stdlib-only PreToolUse (advisory 'ask' on a protected-path edit) and PostToolUse (--emit-path for ruff) hook modes. The hook is ADVISORY only: Bash and MCP filesystem calls bypass its matcher entirely, which is why the CI gate above is the authoritative one (ADR-0021).")
+    Component(frontmatter_lint, "lint_agent_frontmatter.py", "Linter + hook modes", "Pydantic-validated lint of .claude/agents and .claude/skills frontmatter, plus stdlib-only PreToolUse (advisory 'ask' on a protected-path edit; hard 'deny' on destructive Bash per ADR-0039) and PostToolUse (--emit-path for ruff) hook modes. The hook is ADVISORY only for protected paths: Bash and MCP filesystem calls bypass its matcher entirely, which is why the CI gate above is the authoritative one (ADR-00021).")
+    Component(tool_policy, "tool_policy.py", "Fail-closed ToolEffects + argument schema", "Ring 1: enforce_tool_invocation_policy refuses any tool whose ToolSpec.effects != READ_ONLY unless explicitly granted in ToolAgent.allowed_mutating_tools; validate_tool_arguments checks argument count, string length, required keys, additionalProperties, and JSON-Schema primitive types before Tool.execute (ADR-0033/0039).")
+    Component(repair_sandbox, "repair_sandbox.py", "Automated LLM coding containment", "Ring 2: validate_loopback_llm_url (loopback-only), stage_candidate_file (canonical relative staging path, no '..', drive/UNC, symlinks, NTFS ADS, DOS devices, or null bytes), validate_promotion_target (per-run allowlist + refusal to overwrite PROTECTED_PATHS / GOVERNANCE_SURFACE / .git/ / .claude/ / .env*), build_scrubbed_oracle_env, and run_oracle_and_promote (timeout-bounded shell=False oracle with SHA-256 staged-mutation detection; promotes only on exit 0) (ADR-0039).")
+    Component(oracle_isolation, "isolation/ + composition/repair.py", "Pluggable OS-isolation backends", "OracleIsolationBackend protocol, isolation_registry, NoIsolationBackend (default, emits warning), DockerIsolationBackend (--network none, --read-only, RO staging mount, cap-drop ALL, no-new-privileges, pids/memory limits, kill-on-timeout), and WslBwrapIsolationBackend (bwrap --unshare-all). Resolved by build_oracle_isolation(settings.repair); fails closed when MANGOMAS_REPAIR__ORACLE_ISOLATION=required (ADR-0040).")
   }
 
   Container_Boundary(secrets_boundary, "Secrets (src/mangomas/secrets/)") {
     Component(secrets_provider, "SecretsProvider", "Protocol", "get(name) -> str | None. Resolves a secret reference at orchestrator-build time. Cloud backends plug in via secrets_registry.")
     Component(env_secrets, "EnvSecretsProvider", "SecretsProvider impl", "Reads secrets from os.environ. Used when LLMSettings.secret_ref is set.")
-    Component(gcp_secrets, "GCPSecretManagerProvider", "SecretsProvider impl", "Resolves secrets via google-cloud-secret-manager + ADC. Fails soft to None by default (ADR-002); with MANGOMAS_SECRETS__STRICT=true it raises SecretsResolutionError instead, mapped to 503 — so a broken secret backend cannot masquerade as an unset secret (spec-0003). Activated by MANGOMAS_SECRETS__PROVIDER=gcp.")
+    Component(gcp_secrets, "GCPSecretManagerProvider", "SecretsProvider impl", "Resolves secrets via google-cloud-secret-manager + ADC. Fails soft to None by default (ADR-0002); with MANGOMAS_SECRETS__STRICT=true it raises SecretsResolutionError instead, mapped to 503 — so a broken secret backend cannot masquerade as an unset secret (spec-0003). Activated by MANGOMAS_SECRETS__PROVIDER=gcp.")
   }
 
   Container_Boundary(core_boundary, "Core (src/mangomas/core/)") {
     Component(orchestrator, "Orchestrator", "Domain service", "dispatch() and stream_dispatch() look up agents in a Registry[Agent], invoke handle() or stream(), and persist turns. Lazy OTel tracer.")
     Component(harness_orch, "_HarnessOrchestrator (opt-in)", "Orchestrator subclass", "Engaged only when MANGOMAS_HARNESS__ENABLED=true. Wraps dispatch + stream_dispatch in a harness.agent_invoke parent span carrying agent.name, harness.topology, messages.count attributes. Delegates the actual work to Orchestrator via super(). dispatch_pipeline / dispatch_fan_out inherit the wrap because they delegate through dispatch.")
+    Component(profile_mixin, "_LLMProfileDispatchMixin", "composition/llm.py — first base of both composition orchestrators", "Resolves AgentRequest.metadata['llm_profile'] against ctx.extras['llm_profiles'] (built by build_llm_profiles). An unknown profile raises ConfigError (400) before any agent runs or a turn is recorded; the served profile is stamped on response.metadata before persistence. Precedence: profile > MODEL_OVERRIDE > shared client (spec-0040 / ADR-0038).")
     Component(registry, "Registry[T]", "Generic registry", "Thread-safe name → factory/instance store. Used for agents, LLM providers, and storage providers.")
-    Component(health_svc, "check_ready()", "Health service", "Pings LLM via PingableLLMClient.ping() and checks DB connectivity. Returns ReadinessReport.")
+    Component(health_svc, "check_ready()", "Health service", "Pings LLM via PingableLLMClient.ping() and checks DB connectivity (each bounded by _run_bounded_probe / timeout_seconds). Returns ReadinessReport.")
   }
 
   Container_Boundary(agents_boundary, "Agents (src/mangomas/agents/)") {
     Component(chat_agent, "ChatAgent", "Agent + StreamingAgent", "Single-turn conversational agent. Falls back to buffered complete() with a warning log when the LLM does not implement StreamingLLMClient.")
     Component(summarize_agent, "SummarizeAgent", "Agent", "Fetches recent turns from TurnRepository and asks the LLM to summarise them.")
-    Component(tool_agent, "ToolAgent", "Agent", "Multi-step control loop: calls LLM, parses tool-call fences, dispatches ToolSpec, repeats up to max_steps.")
+    Component(tool_agent, "ToolAgent", "Agent", "Multi-step control loop: calls LLM, parses tool-call fences, checks enforce_tool_invocation_policy, dispatches ToolSpec, repeats up to max_steps.")
     Component(planner_agent, "PlannerAgent", "Agent", "Generates a structured plan from user input.")
     Component(reviewer_agent, "ReviewerAgent", "Agent", "Reviews a plan or response and returns structured feedback.")
   }
 
   Container_Boundary(adapters_boundary, "Adapters (src/mangomas/adapters/)") {
-    Component(llm_client, "LLMClient (resolved by llm_registry)", "Protocol — at runtime LMStudioClient or VertexClient", "Provider selected by MANGOMAS_LLM__PROVIDER. Both implementations satisfy LLMClient, StreamingLLMClient, and PingableLLMClient. Vertex requires the `mangomas[vertex]` optional extra; the SDK is lazy-imported so importing the module is always safe.")
+    Component(llm_client, "LLMClient (resolved by llm_registry)", "Protocol — at runtime LMStudioClient or VertexClient", "Provider selected by MANGOMAS_LLM__PROVIDER. Both implementations satisfy LLMClient, StreamingLLMClient, and PingableLLMClient. Vertex builds isolated google.genai.Client instances via the `mangomas[vertex]` optional extra with close_genai_client teardown; the SDK is lazy-imported so importing the module is always safe.")
     Component(sqlite_repo, "SQLiteRepository", "TurnRepository", "Persists conversation turns to a local SQLite database.")
     Component(postgres_repo, "PostgresRepository", "TurnRepository + AsyncCloseableRepository", "Persists conversation turns to Postgres via asyncpg with a connection pool. Activated by MANGOMAS_DB__PROVIDER=postgres; requires the `mangomas[postgres]` optional extra.")
-    Component(embedding_client, "EmbeddingClient (resolved by embedding_registry)", "Protocol — LMStudioEmbeddingClient | SentenceTransformersEmbeddingClient | VertexEmbeddingClient", "Attached to ctx.embeddings when MANGOMAS_EMBEDDINGS__ENABLED=true. embed()/embed_batch()/aclose(). lmstudio uses httpx POST /v1/embeddings; sentence_transformers runs encode() in asyncio.to_thread (mangomas[embeddings-local]); vertex uses text-embedding-004 via ADC (mangomas[vertex]). Heavy SDKs lazy-imported.")
+    Component(embedding_client, "EmbeddingClient (resolved by embedding_registry)", "Protocol — LMStudioEmbeddingClient | SentenceTransformersEmbeddingClient | VertexEmbeddingClient", "Attached to ctx.embeddings when MANGOMAS_EMBEDDINGS__ENABLED=true. embed()/embed_batch()/aclose(). lmstudio uses httpx POST /v1/embeddings; sentence_transformers runs encode() in asyncio.to_thread (mangomas[embeddings-local]); vertex uses isolated google.genai.Client (e.g. gemini-embedding-001 or text-embedding-004 via ADC, mangomas[vertex]) and close_genai_client. Heavy SDKs lazy-imported.")
     Component(vector_store, "ChromaVectorStore (resolved by vector_registry)", "VectorStoreRepository", "Attached to ctx.vector_store when MANGOMAS_VECTOR__ENABLED=true. upsert/query/delete_by_source/aclose over a persistent Chroma collection created with hnsw:space=cosine; VectorMatch.score = 1 - distance/2. chromadb lazy-imported (mangomas[rag]).")
   }
 
@@ -92,6 +97,9 @@ C4Component
   Rel(app_factory, error_handler, "registers exception handler")
   Rel(app_factory, health_routes, "mounts routes")
   Rel(app_factory, agent_routes, "mounts routes")
+  Rel(app_factory, llm_routes, "mounts routes")
+  Rel(agent_routes, profile_mixin, "metadata.llm_profile validated and stamped on dispatch")
+  Rel(profile_mixin, llm_client, "selects the profile's LLMClient for the run")
   Rel(app_factory, workflow_routes, "mounts routes (opt-in)")
   Rel(app_factory, tenancy_mw, "adds middleware (opt-in, ADR-0017)")
   Rel(app_factory, telemetry_bootstrap, "lifespan calls configure_telemetry() with the configured exporter + log format")
@@ -113,7 +121,7 @@ C4Component
   Rel(node_executors, orchestrator, "dispatch / dispatch_pipeline / dispatch_fan_out")
   Rel(backpressure_mw, secrets_provider, "resolve expected auth token")
   Rel(harness_orch, orchestrator, "delegates via super() — harness only adds the parent span")
-  Rel(health_routes, health_svc, "check_ready(orchestrator)")
+  Rel(health_routes, health_svc, "check_ready(orchestrator, timeout_seconds=ready_timeout_seconds)")
   Rel(health_svc, llm_client, "ping()")
   Rel(orchestrator, registry, "looks up Agent by name")
   Rel(orchestrator, sqlite_repo, "persists turn via TurnRepository (when provider=sqlite)")
@@ -168,9 +176,11 @@ C4Component
   (e.g. Vault) plug in via `secrets_registry.register()` with no changes
   to agents or adapters.
 - `check_ready()` is in `src/mangomas/api/health.py` and is called by the
-  `/readyz` route handler. Both `LMStudioClient.ping()` and
-  `VertexClient.ping()` are translated by `check_ready()` into a uniform
-  `ReadinessReport`.
+  `/readyz` and `/ready` route handlers with
+  `app.state.ready_timeout_seconds` (`MANGOMAS_API__READY_TIMEOUT_SECONDS`).
+  `_run_bounded_probe()` bounds both `PingableLLMClient.ping()` and
+  `TurnRepository.list_turns(limit=1)` inside `asyncio.wait_for` and translates
+  timeouts or driver errors into a `ReadinessReport`.
 - The **evaluation harness** is not shown here because it does not run inside
   the FastAPI Application container — it is a CLI consumer of the same
   composition root and uses the same `Orchestrator`. See

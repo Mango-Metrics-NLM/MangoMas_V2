@@ -13,6 +13,36 @@ LMSTUDIO_MODEL_ENV: str = "LMSTUDIO_MODEL"
 # ``set LMSTUDIO_OVERRIDE_MODEL to run ...`` reason (see
 # GATED_RUNTIME_SKIP_REASON_PREFIXES below).
 LMSTUDIO_OVERRIDE_MODEL_ENV: str = "LMSTUDIO_OVERRIDE_MODEL"
+# An API version prefix LM Studio does not serve. LM Studio answers an unknown
+# *model id* from whatever model is loaded (no 4xx), so a bad path is the only
+# live way to make one client fail while another on the same server succeeds.
+UNSERVED_API_VERSION_SUFFIX: str = "/v999"
+
+# ── Live LLM-profile scenario (spec-0040 / spec-0041) ─────────────────────────
+# ``draft`` runs the base model, ``review`` the second loaded model, ``broken``
+# the base model behind UNSERVED_API_VERSION_SUFFIX — its 502 is the oracle that
+# the *profile* client made the call, because the response stamp alone is
+# written whichever client answered. ``cloud`` is the vertex profile a local-only
+# PROVIDER_ALLOWLIST must refuse at parse.
+LIVE_DRAFT_PROFILE: str = "draft"
+LIVE_REVIEW_PROFILE: str = "review"
+LIVE_BROKEN_PROFILE: str = "broken"
+LIVE_CLOUD_PROFILE: str = "cloud"
+# Studio consumer probe (spec-0041): a live-mode config resolved without a
+# network call, so the host and model ids are placeholders, never contacted.
+STUDIO_PROBE_LIVE_HOST: str = "probe-host.example"
+STUDIO_PROBE_LIVE_BASE_URL: str = f"http://{STUDIO_PROBE_LIVE_HOST}:1234/v1"
+STUDIO_PROBE_LIVE_UNSERVED_URL: str = f"http://{STUDIO_PROBE_LIVE_HOST}:1234/v999"
+# `MANGOMAS_API__CORS_ALLOW_METHODS` restricted so the probe's POST preflight is refused.
+API_CORS_ALLOW_METHODS_ENV: str = "MANGOMAS_API__CORS_ALLOW_METHODS"
+STUDIO_PROBE_GET_ONLY_METHODS: str = '["GET"]'
+# A proxy that refuses connections (the discard port), so a request routed
+# through it fails fast, next to a real loopback server it must not reach.
+HTTP_PROXY_ENV: str = "HTTP_PROXY"
+LOOPBACK_HOST: str = "127.0.0.1"
+STUDIO_PROBE_DEAD_PROXY_URL: str = f"http://{LOOPBACK_HOST}:9"
+STUDIO_PROBE_LIVE_MODEL: str = "live-draft"
+STUDIO_PROBE_LIVE_REVIEW_MODEL: str = "live-review"
 
 # ── Vertex AI E2E env-var names (single source of truth) ──────────────────────
 VERTEX_PROJECT_ENV: str = "VERTEX_PROJECT_ID"
@@ -20,7 +50,7 @@ VERTEX_LOCATION_ENV: str = "VERTEX_LOCATION"
 VERTEX_MODEL_ENV: str = "VERTEX_MODEL"
 VERTEX_CREDENTIALS_PATH_ENV: str = "VERTEX_CREDENTIALS_PATH"
 # Default Vertex model used by E2E tests when ``VERTEX_MODEL`` is unset.
-DEFAULT_VERTEX_TEST_MODEL: str = "gemini-1.5-flash"
+DEFAULT_VERTEX_TEST_MODEL: str = "gemini-2.5-flash"
 STUB_VERTEX_REPLY: str = "stub-vertex-reply"
 
 # ── Live-suite timeout budgets (spec-0029 R2.1) ───────────────────────────────
@@ -53,6 +83,12 @@ HTTPX_ERROR_PATH_TIMEOUT_SECONDS: float = 30.0
 # this fast, so the timeout fires identically on every device. Contrast
 # TINY_STEP_TIMEOUT_SECONDS, which bounds an in-process fake.
 LIVE_STEP_TIMEOUT_SECONDS: float = 0.001
+# A budget a slow box raises the adapter timeout to. Named once so the
+# regression guard and the timeout-budget contract assert the same number.
+SLOW_BOX_LIVE_TIMEOUT_SECONDS: float = 600.0
+# Opt-in CUDA gate. The string is also the key in ENV_GATE_SUITES below;
+# tests must import this rather than spell the name.
+RUN_GPU_ENV: str = "RUN_GPU"
 
 
 def _validated_budget(value: float, source: str) -> float:
@@ -93,6 +129,29 @@ def resolve_live_timeout(env_var: str) -> float:
     return _validated_budget(parsed, env_var)
 
 
+def resolve_live_step_timeout(adapter_timeout_seconds: float) -> float:
+    """Read the live per-step budget, defaulting to the adapter budget.
+
+    Unset or blank ``MANGOMAS_LOOP__STEP_TIMEOUT_SECONDS`` means the step
+    budget *is* the adapter budget. The production default (30 s) is tighter
+    than a CPU-sized call, so using it here made must-not-fire step timeouts
+    fire on any model slower than 30 s per step (spec-0039 D-1).
+
+    A malformed or non-finite value names ``LOOP_STEP_TIMEOUT_ENV``, the same
+    contract ``resolve_live_timeout`` gives the adapter budget.
+    """
+    raw = os.environ.get(LOOP_STEP_TIMEOUT_ENV)
+    if raw is None or not raw.strip():
+        return adapter_timeout_seconds
+    try:
+        parsed = float(raw)
+    except ValueError as exc:
+        raise ValueError(
+            f"{LOOP_STEP_TIMEOUT_ENV} must be a finite positive number of seconds, got {raw!r}",
+        ) from exc
+    return _validated_budget(parsed, LOOP_STEP_TIMEOUT_ENV)
+
+
 def client_timeout_for(adapter_timeout_seconds: float) -> float:
     """Derive the httpx client budget from the adapter budget.
 
@@ -125,6 +184,13 @@ ENV_GATE_SUITES: dict[str, str] = {
     "RUN_RAG": "chromadb-backed RAG tests",
     "RUN_LANGFUSE": "Langfuse sink tests",
     "RUN_GITLEAKS": "gitleaks config behaviour tests",
+    "RUN_NUMPY": "real-NumPy scalar regression tests",
+    # Opt-in, never auto-detected: with the gate set, a missing CUDA device is
+    # a FAILURE, not a skip — a GPU box whose torch silently became a CPU
+    # wheel must go red (spec-0039, tests/rag/test_device_resolution_gpu.py).
+    RUN_GPU_ENV: "CUDA device tests",
+    "RUN_DOCKER_ISOLATION": "Docker oracle-isolation containment tests",
+    "RUN_WSL_ISOLATION": "WSL2 bubblewrap oracle-isolation containment tests",
 }
 
 
@@ -145,6 +211,14 @@ ENV_GATE_SKIP_REASONS: dict[str, str] = {
 GATED_RUNTIME_SKIP_REASON_PREFIXES: tuple[str, ...] = ("VERTEX_", "GCP_", "LMSTUDIO_")
 GATED_RUNTIME_SKIP_REASON_RE: str = (
     r"^set (?:" + "|".join(GATED_RUNTIME_SKIP_REASON_PREFIXES) + r")\w+ to run [\w \-]+$"
+)
+# Runtime skip reasons used by the live GCP Secret Manager suite. One env var
+# per reason: the regex above admits exactly one ``set <VAR> to run <what>``
+# clause, so a reason naming two variables would be an *unsanctioned* skip and
+# flip the zero-skip guard red on an otherwise-green gated run.
+GCP_SECRETS_LIVE_SKIP_REASONS: tuple[str, ...] = (
+    "set GCP_SECRETS_PROJECT to run live GCP Secret Manager tests",
+    "set GCP_SECRETS_SECRET_NAME to run live GCP Secret Manager tests",
 )
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -196,6 +270,7 @@ HARDWARE_CONTRACT_SCOPE: tuple[str, ...] = (
     "tests/vertex/*.py",
     "tests/rag/test_end_to_end*.py",
     "tests/rag/test_cli_local_round_trip.py",
+    "tests/rag/test_device_resolution*.py",
 )
 # Minimum number of files the scope must match. A glob that matches nothing
 # would make the lint vacuously green — the same fail-open shape
@@ -217,6 +292,18 @@ HOSTED_RUNNER_INFEASIBLE: dict[str, str] = {
     "RUN_GCP_SECRETS": ("needs GCP Secret Manager access (ADC + project) — roadmap decision D2"),
     "RUN_GCP_TRACE": ("needs the gcp extra plus a Cloud Trace destination — roadmap decision D2"),
     "RUN_LANGFUSE": ("needs the langfuse extra plus Langfuse credentials — roadmap decision D2"),
+    RUN_GPU_ENV: (
+        "needs a CUDA device plus the embeddings-local extra; hosted runners have "
+        "no GPU and no self-hosted GPU runner is provisioned"
+    ),
+    "RUN_DOCKER_ISOLATION": (
+        "needs a local Docker daemon with the mangomas:oracle dev image built "
+        "via make oracle-image; the unit Test jobs do not build that image"
+    ),
+    "RUN_WSL_ISOLATION": (
+        "needs a Windows host with WSL2 Ubuntu and bubblewrap installed; "
+        "hosted Linux runners do not have wsl.exe"
+    ),
 }
 
 # ── Tier-1 integration-flow values (spec-0029 R3) ─────────────────────────────
@@ -253,6 +340,7 @@ FLOW_LOOP_MAX_STEPS: int = 3
 FLOW_REQUEST_MAX_STEPS: int = 2
 
 __all__ = [
+    "API_CORS_ALLOW_METHODS_ENV",
     "CHAT_MODEL_OVERRIDE_ENV",
     "DB_URL_ENV",
     "DEFAULT_LIVE_E2E_TIMEOUT_SECONDS",
@@ -273,17 +361,24 @@ __all__ = [
     "FLOW_REQUEST_MAX_STEPS",
     "GATED_RUNTIME_SKIP_REASON_PREFIXES",
     "GATED_RUNTIME_SKIP_REASON_RE",
+    "GCP_SECRETS_LIVE_SKIP_REASONS",
     "HARDWARE_CONTRACT_SCOPE",
     "HOSTED_RUNNER_INFEASIBLE",
     "HTTPX_ERROR_PATH_TIMEOUT_SECONDS",
+    "HTTP_PROXY_ENV",
     "IN_MEMORY_SQLITE_URL",
+    "LIVE_BROKEN_PROFILE",
     "LIVE_CLIENT_TIMEOUT_HEADROOM_SECONDS",
+    "LIVE_CLOUD_PROFILE",
+    "LIVE_DRAFT_PROFILE",
+    "LIVE_REVIEW_PROFILE",
     "LIVE_STEP_TIMEOUT_SECONDS",
     "LMSTUDIO_BASE_URL_ENV",
     "LMSTUDIO_E2E_TIMEOUT_ENV",
     "LMSTUDIO_MODEL_ENV",
     "LMSTUDIO_OVERRIDE_MODEL_ENV",
     "LOCAL_EMBEDDING_MODEL_ENV",
+    "LOOPBACK_HOST",
     "LOOP_MAX_STEPS_ENV",
     "LOOP_STEP_TIMEOUT_ENV",
     "MIN_HARDWARE_CONTRACT_FILES",
@@ -293,10 +388,20 @@ __all__ = [
     "RAG_DEVICE_EXPECTED_TOP_SOURCE",
     "RAG_DEVICE_QUERY",
     "REVIEWER_VALIDATE_OUTPUT_ENV",
+    "RUN_GPU_ENV",
     "SETTINGS_ENV_PREFIX",
+    "SLOW_BOX_LIVE_TIMEOUT_SECONDS",
     "STUB_VERTEX_REPLY",
+    "STUDIO_PROBE_DEAD_PROXY_URL",
+    "STUDIO_PROBE_GET_ONLY_METHODS",
+    "STUDIO_PROBE_LIVE_BASE_URL",
+    "STUDIO_PROBE_LIVE_HOST",
+    "STUDIO_PROBE_LIVE_MODEL",
+    "STUDIO_PROBE_LIVE_REVIEW_MODEL",
+    "STUDIO_PROBE_LIVE_UNSERVED_URL",
     "TENANCY_ENABLED_ENV",
     "TORCH_DEVICE_NAMES",
+    "UNSERVED_API_VERSION_SUFFIX",
     "VECTOR_ENABLED_ENV",
     "VECTOR_PERSIST_DIR_ENV",
     "VERTEX_CREDENTIALS_PATH_ENV",
@@ -306,5 +411,6 @@ __all__ = [
     "VERTEX_PROJECT_ENV",
     "client_timeout_for",
     "env_gate_skip_reason",
+    "resolve_live_step_timeout",
     "resolve_live_timeout",
 ]

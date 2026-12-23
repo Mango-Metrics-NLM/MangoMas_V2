@@ -21,20 +21,40 @@ coverage.xml
 .mypy_cache/
 .ruff_cache/
 .import_linter_cache/
+# Second/verification virtualenvs (e.g. `.venv-gpu/` from `make venv-gpu` /
+# `scripts/bootstrap_gpu_env.py`, or per-version `.venv-aqa311/` / `.venv-aqa312/`).
+.venv-*/
+.certs/
 
 # Secret scanning — downloaded release binary + archive (make secret-scan).
 # CI downloads fresh into an ephemeral runner and discards it; a local run
 # leaves both sitting in the repo root.
 gitleaks
+gitleaks.exe
 gitleaks.tar.gz
+gitleaks.zip
 trivy
+trivy.exe
 trivy.tar.gz
+trivy.zip
 sbom.cdx.json
+
+# Local validation artefacts and lock drafts (not source).
+# `requirements.lock` is the canonical pip-compile runtime lockfile; `uv.lock`
+# and `.uv/` are local contributor tooling artefacts.
+artifacts/
+requirements.lock.compiled
+requirements.lock.new
+uv.lock
+.uv/
 
 # Env / secrets
 .env
 .env.*
 !.env.example
+# spec-0049: the GCP demo template holds placeholders only (no secrets) and is
+# read by tests/deploy/test_env_example_contract.py, so it must be tracked.
+!.env.gcp-demo
 
 # Data (covers default SQLite, Chroma persist dir, and the CognitiveSignal
 # JSONL dir ./data/cognitive-signals — MANGOMAS_SIGNAL__DIR)
@@ -87,3 +107,6 @@ product-sdlc-antigravity/
 # Dev scratch (one-off scripts, not shipped)
 scratch/
 TESTING_WORKFLOW.md
+
+# Local output of `make deploy-render` (deploy/README.md)
+rendered-service.yaml

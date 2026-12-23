@@ -159,10 +159,15 @@ floor. It is `workflow_dispatch`-only, `EVAL_GATE_ENABLED`-gated, five rows,
   documenting a third is how a platform loses its own thread.
 - Profiles are the matrix axis for everything below, not a separate phase.
 
-### Milestone C1 — `pass^k` as the reliability metric of record
+### Milestone C1 — `pass^k` as the reliability metric of record ✅ (spec-0046)
 
 - **Failing test first:** `tests/eval/test_runner_trials.py::test_pass_pow_k_falls_when_one_trial_of_k_fails`.
-- **Depends on:** C0.
+- **Depends on:** C0. *Shipped without C0:* the metric is profile-agnostic
+  (the runner collapses trials the same way under every env set), so C0's
+  matrix consumes it rather than gates it. Landed as
+  `specs/0046-pass-pow-k-trials.md`; `MIN_PASS_POW_K` fails closed on
+  `trials < 2` instead of skipping (the cost gate's rule was reviewed on
+  PR #124 as a silently disabled budget and deliberately not copied).
 - `pass^k` is a *runner* concern, not a scorer: it needs k trials of the same
   row. Add `MANGOMAS_EVAL__TRIALS` (default `1`, preserving today's behaviour
   exactly) and an additive `pass_pow_k` field on `EvalReport` = the fraction of
@@ -173,10 +178,15 @@ floor. It is `workflow_dispatch`-only, `EVAL_GATE_ENABLED`-gated, five rows,
 - The metric earns its place: at k=8, a 90 %-pass@1 agent reports 57 %.
   Single-trial `pass_rate` cannot see that.
 
-### Milestone C2 — demote `llm_judge` until it is calibrated
+### Milestone C2 — demote `llm_judge` until it is calibrated ✅ (spec-0047, record + demotion)
 
 - **Failing test first:** `tests/eval/test_gate.py::test_uncalibrated_judge_scores_are_reported_but_not_gated`.
-- **Depends on:** C1.
+- **Depends on:** C1. *Landed:* `MANGOMAS_EVAL__JUDGE_CALIBRATION_PATH` + the
+  κ / ρ / n / age floors, `EvalReport.judge`, `GateResult.judge_excluded`, the
+  console `judge=` line and notes on a passing gate; then (spec-0048) `rubric`,
+  `include_input`, `judge_profile` and lenient parsing, with the record pinned to
+  the prompt by `prompt_sha256`. *Still open under C2:* the calibration run
+  itself — no record exists yet, so the judge stays demoted.
 - `llm_judge` scores through `context.llm` — the same client as the system under
   test — so self-preference bias is structural. Today it can contribute to a
   gate verdict with no calibration evidence at all.
@@ -315,7 +325,9 @@ has a stated trust model.
 - **Cognitive signal on a control path.** Stays a shadow channel until it
   publishes above-baseline agreement. ADR-0029's INV-16 (cognition proposes,
   the harness disposes) is unchanged by this plan.
-- **A2A adapter.** Nothing here needs it; revisit after C4.
+- **A2A adapter.** Nothing here needs it; revisit after C4. The design is now
+  recorded in `specs/0037-a2a-interop.md` / ADR-0037 (opt-in boundary adapter,
+  default-off) with a go / no-go gate; this deferral still stands.
 - **MCP `2026-07-28` migration.** Dated 2027 follow-up per E1; the deprecation
   window does not force it sooner.
 

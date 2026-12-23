@@ -19,6 +19,9 @@ ASGI_TEST_BASE_URL: str = "http://testserver"
 # from ``ASGI_TEST_BASE_URL`` so a future refactor that shares the ASGI URL
 # does not accidentally redirect mocked LLM traffic.
 TEST_LMSTUDIO_MOCK_BASE_URL: str = "http://lm/v1"
+# Placeholder model id for settings built against a mock LM Studio endpoint; no
+# config counterpart (the real default is ``DEFAULT_LLM_MODEL``).
+TEST_LMSTUDIO_STUB_MODEL: str = "test-model"
 TEST_LMSTUDIO_MOCK_MODEL: str = "m"
 
 # ── Embeddings mock ───────────────────────────────────────────────────────────
@@ -35,6 +38,10 @@ TEST_VERTEX_PROJECT: str = "test-project"
 # Comfortably larger than ``DEFAULT_ERROR_DETAIL_TRUNCATE`` (200) so the
 # truncation of client-visible error detail is observable in regression tests.
 LARGE_UPSTREAM_BODY_CHARS: int = 5000
+# Deeper than CPython's C JSON scanner will recurse on any supported build, so
+# ``json.loads`` raises RecursionError rather than returning a value (spec-0039 D-4).
+DEEP_JSON_NESTING_DEPTH: int = 200_000
+DEEP_NESTED_JSON: str = "[" * DEEP_JSON_NESTING_DEPTH + "]" * DEEP_JSON_NESTING_DEPTH
 
 # ── Vector store test-scoped values ───────────────────────────────────────────
 TEST_VECTOR_PERSIST_DIR: str = "./data/test-chroma"
@@ -87,7 +94,7 @@ EVAL_SINK_CONSOLE: str = "console"
 EVAL_SINK_JSON_FILE: str = "json_file"
 EVAL_THRESHOLD_STRICT: float = 0.99
 EVAL_THRESHOLD_LENIENT: float = 0.0
-EVAL_SCHEMA_VERSION_CURRENT: int = 1
+EVAL_SCHEMA_VERSION_CURRENT: int = 2  # spec-0045 B2: Target.run -> TargetOutcome
 FAKE_PLUGIN_SCORER_NAME: str = "fake_plugin_scorer"
 FAKE_PLUGIN_SINK_NAME: str = "fake_plugin_sink"
 FAKE_PLUGIN_AGENT_NAME: str = "fake_plugin_agent"
@@ -127,6 +134,13 @@ WORKFLOW_CONFIG_EXIT_CODE: int = EXIT_CONFIG_ERROR
 WORKFLOW_RUNTIME_EXIT_CODE: int = EXIT_RUNTIME_ERROR
 
 # Workflow HTTP routes (spec 0008).
+# spec-0040: the read-only profile roster route and the test profile names.
+# ``fast`` is the slug `tests/constants/corpus.py::LLM_PROFILE_*_ENV` spell, so
+# an env round-trip and a hand-built extras dict agree on the name.
+LLM_PROFILES_ROUTE: str = "/llm/profiles"
+TEST_LLM_PROFILE_NAME: str = "fast"
+TEST_LLM_PROFILE_MODEL: str = "fast-model"
+UNKNOWN_LLM_PROFILE_NAME: str = "ghost-profile"
 WORKFLOW_RUN_ROUTE: str = "/workflows/run"
 WORKFLOW_VALIDATE_ROUTE: str = "/workflows/validate"
 
@@ -171,6 +185,13 @@ PREDICATE_JSON_ARRAY: str = "[1, 2]"
 PREDICATE_INVALID_JSON: str = "not json at all"
 
 # ── Workflow E2E demo script (scripts/run_workflow_e2e.py) ────────────────────
+# Hypothesis profile selection (tests/conftest.py). The env var is Hypothesis'
+# own convention for choosing a registered profile; ``CI`` is what GitHub
+# Actions (and most CI systems) export. Test-scoped: no config counterpart.
+HYPOTHESIS_PROFILE_ENV: str = "HYPOTHESIS_PROFILE"
+HYPOTHESIS_PROFILE_CI: str = "ci"
+HYPOTHESIS_PROFILE_DEV: str = "dev"
+CI_ENV: str = "CI"
 WORKFLOW_E2E_SCRIPT: str = "run_workflow_e2e.py"
 # Marker the script prints on its elapsed-time report line (happy path only).
 WORKFLOW_E2E_ELAPSED_MARKER: str = "elapsed="
@@ -242,6 +263,9 @@ __all__ = [
     "AUTH_TOKEN",
     "BACKPRESSURE_MAX_BODY_BYTES",
     "BACKPRESSURE_MAX_CONCURRENT",
+    "CI_ENV",
+    "DEEP_JSON_NESTING_DEPTH",
+    "DEEP_NESTED_JSON",
     "DEFAULT_AGENT_NAME",
     "DEFAULT_TOOL_NAME",
     "DEFAULT_TOOL_RESULT",
@@ -270,8 +294,12 @@ __all__ = [
     "FAKE_SINK_NAME",
     "GCP_SECRETS_PROJECT_ENV",
     "GCP_SECRETS_SECRET_NAME_ENV",
+    "HYPOTHESIS_PROFILE_CI",
+    "HYPOTHESIS_PROFILE_DEV",
+    "HYPOTHESIS_PROFILE_ENV",
     "JSONL_FILENAME",
     "LARGE_UPSTREAM_BODY_CHARS",
+    "LLM_PROFILES_ROUTE",
     "LMSTUDIO_EMBEDDING_MODEL_ENV",
     "PASSED_NEEDLE_COMPACT",
     "PASSED_NEEDLE_QUOTELESS",
@@ -317,8 +345,11 @@ __all__ = [
     "TEST_HISTORY_LIMIT",
     "TEST_HISTORY_LIMIT_OVERRIDE",
     "TEST_HISTORY_SEEDED_TURNS",
+    "TEST_LLM_PROFILE_MODEL",
+    "TEST_LLM_PROFILE_NAME",
     "TEST_LMSTUDIO_MOCK_BASE_URL",
     "TEST_LMSTUDIO_MOCK_MODEL",
+    "TEST_LMSTUDIO_STUB_MODEL",
     "TEST_MAX_TOKENS_OVERRIDE",
     "TEST_PROMPT_EXPLICIT",
     "TEST_PROMPT_SETTINGS",
@@ -333,6 +364,7 @@ __all__ = [
     "TINY_STEP_TIMEOUT_SECONDS",
     "TOOL_MAX_STEPS_ENV",
     "UNAUTHORIZED_TOOL_NAME",
+    "UNKNOWN_LLM_PROFILE_NAME",
     "UNPARSED_GOAL",
     "UNPARSED_PLANNER_STEP",
     "UNTIMED_AGENT_DELAY_SECONDS",

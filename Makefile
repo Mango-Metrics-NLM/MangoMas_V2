@@ -6,6 +6,10 @@
 # on the command line, e.g. `make test PYTEST_FLAGS=-x`.
 
 PYTHON      ?= python
+# Second CUDA-capable interpreter built by `make venv-gpu` (ENV-1 in
+# docs/testing/rca-20261029.md and docs/testing/rca-20261106.md). Pass
+# `PYTHON=$(PYTHON_GPU)` to `make gpu` or `make embeddings-local`.
+PYTHON_GPU  ?= .venv-gpu/Scripts/python.exe
 # Lint/type-check surface — matches ci.yml's `lint` job exactly.
 CODE_PATHS  ?= src tests scripts eval_harness_bridge/src mango-integration-contracts/src
 BRIDGE_SRC  ?= eval_harness_bridge/src
@@ -15,17 +19,19 @@ CONTRACTS_SRC ?= mango-integration-contracts/src
 CONTRACTS_TESTS ?= tests/mango_contracts
 CONTRACTS_FLOOR ?= 100
 PYTEST_FLAGS ?= -q
-# Base ref for the protected-path governance gate (ADR-0021). This repo's
-# working trunk is `feat/initial-release`, not `main` — see CLAUDE.md.
-# Override for a one-off check against a different base: `make protected-paths
-# BASE_REF=origin/main`.
-BASE_REF    ?= origin/feat/initial-release
+# Base ref for the protected-path governance gate (ADR-0021). Local default:
+# the integration trunk (`dev` per ADR-0036). CI never uses this default — it
+# passes the PR's own base branch. Override for a one-off check against another
+# base, e.g. a promotion PR: `make protected-paths BASE_REF=origin/qa`.
+BASE_REF    ?= origin/dev
 SCRIPTS_SRC  ?= scripts
 SCRIPTS_TESTS ?= tests/test_lint_agent_frontmatter.py tests/test_harness_session_start.py \
                  tests/test_run_workflow_e2e.py tests/deploy/test_ci_make_parity.py \
                  tests/test_check_protected_paths.py tests/test_harness_config_audit.py \
                  tests/test_scripts_shared_helpers.py tests/test_check_coverage.py \
-                 tests/harness
+                 tests/test_deploy_environment.py tests/harness \
+                 tests/test_studio_consumer_probe.py tests/test_destructive_bash.py \
+                 tests/test_bootstrap_gpu_env.py tests/test_preflight_verification.py
 # Measured baseline (2026-08-22, spec-0023 R5): 94% total. check_coverage.py
 # was the gate's own blind spot — 24%, imported only for its FLOORS/
 # GLOBAL_FLOOR constants, with `_check`/`main` exercised by nothing. A defect
@@ -58,17 +64,73 @@ PIP_AUDIT_VERSION ?= 2.10.1
 # which file is authoritative; tests/deploy/test_lockfile_freshness.py and
 # tests/deploy/test_ci_make_parity.py both read this contract.
 RUNTIME_LOCKFILE ?= requirements.lock
+# Hand-written preamble prepended to the generated lock. pip-compile's own
+# header (suppressed with --no-header) records the compiling machine's command
+# line and paths, so it is not reproducible; this one is tracked, and
+# tests/deploy/test_lockfile_freshness.py pins that the lock starts with it.
+LOCKFILE_HEADER ?= requirements.lock.header
+# Extras compiled into the lock on top of [project].dependencies: the closure
+# the production image installs (Dockerfile `ARG MANGOMAS_EXTRAS`). Space-
+# separated; each becomes a `--extra` flag.
+LOCK_EXTRAS ?= cloud
+# pip-tools is exact-pinned for the same reason as PIP_AUDIT_VERSION: the
+# resolver and the output format both change between releases, and the lock's
+# diff is the review record.
+PIP_TOOLS_VERSION ?= 7.6.2
+# The interpreter that compiles the lock. pip-compile evaluates environment
+# markers against the compiling HOST, not the image: a Windows compile drops
+# `uvloop` (uvicorn[standard] excludes it on win32) and a 3.12 one can pin a
+# different closure, and `-c` cannot hold a pin the resolver never emits. So
+# both lock targets refuse any host that is not the image's Python minor on
+# Linux (python:3.11-slim in the Dockerfile); on Windows/macOS run them in a
+# Linux container or WSL.
+LOCK_PYTHON ?= $(PYTHON)
+LOCK_PYTHON_MINOR ?= 3.11
+LOCK_PLATFORM ?= linux
+LOCK_GUARD = $(LOCK_PYTHON) -c 'import sys; v = "%d.%d" % sys.version_info[:2]; sys.exit(0 if (v, sys.platform) == ("$(LOCK_PYTHON_MINOR)", "$(LOCK_PLATFORM)") else "lock targets compile on Python $(LOCK_PYTHON_MINOR)/$(LOCK_PLATFORM) (the runtime image; markers resolve against this host), got %s/%s" % (v, sys.platform))'
+# The compile command both lock targets share; `lock` adds `-c` so existing
+# pins are held, `lock-upgrade` omits it so every pin may move.
+LOCK_COMPILE = $(LOCK_PYTHON) -m piptools compile --strip-extras --no-header $(LOCK_EXTRAS:%=--extra %) --output-file=- pyproject.toml
+# Per-environment deploy (ADR-0036). deploy/environments.yaml is the single
+# source of environment data; scripts/deploy_environment.py is the only reader.
+# deploy.yml drives both targets below, passing ENVIRONMENT/IMAGE on the
+# command line; DEPLOY_LOG_LEVEL=DEBUG (or a debug re-run, which sets
+# RUNNER_DEBUG=1) logs every resolution step and overlay field.
+DEPLOY_REGISTRY   ?= deploy/environments.yaml
+DEPLOY_SCRIPT     ?= scripts/deploy_environment.py
+DEPLOY_LOG_LEVEL  ?= INFO
+RENDERED_MANIFEST ?= rendered-service.yaml
+# Environment variables whose values fill ${NAME} placeholders in overlays.
+# Values are read from the environment by the script, never put on argv.
+DEPLOY_RENDER_ENV_VARS ?= PROJECT_ID LLM_MODEL
+# Image smoke (spec-0038): build the production image and import, inside it,
+# the SDK of every provider deploy/service.yaml selects plus the app factory.
+# The import list is held to the manifest's providers by
+# tests/deploy/test_manifest_provider_contract.py. cloud_monitoring is absent
+# on purpose: metrics stay off in the manifest and that exporter is alpha-only.
+DOCKER_IMAGE ?= mangomas:ci
+# Repair-loop oracle sandbox image (spec-0044 / ADR-0040): built from the same
+# Dockerfile with `MANGOMAS_EXTRAS=dev` so `pytest` is installed inside the
+# non-root container. Tied to `DEFAULT_REPAIR_ORACLE_IMAGE` by
+# `tests/deploy/test_oracle_image_contract.py`.
+ORACLE_IMAGE ?= mangomas:oracle
+IMAGE_SMOKE_IMPORTS ?= google.genai, asyncpg, google.cloud.secretmanager, opentelemetry.exporter.cloud_trace, mango_contracts
 # SHA256 of trivy_$(TRIVY_VERSION)_Linux-64bit.tar.gz, pinned from the
 # release's own checksums.txt. Update both together when bumping the version.
 TRIVY_VERSION ?= 0.74.0
 TRIVY_SHA256 ?= 2ae6fe3ee734b7fdf11335663e18c75ea12dccc76062f09f164a3b0f8be4371a
 
 .DEFAULT_GOAL := help
-.PHONY: help install validate-config lint format format-check typecheck lint-imports frontmatter \
-        protected-paths test test-xml \
+.PHONY: help install venv-gpu validate-config lint format format-check typecheck lint-imports frontmatter \
+        protected-paths test test-xml guard-probe studio-probe-mock studio-probe \
         coverage bridge-coverage contracts-coverage scripts-coverage gate precommit serve clean gitleaks-selftest \
         integration lmstudio vertex postgres rag gcp-secrets gcp-trace langfuse \
-        gated-suites embeddings-local secret-scan pip-audit sbom-scan
+        gated-suites embeddings-local gpu oracle-isolation-docker oracle-isolation-wsl secret-scan pip-audit sbom-scan \
+        numpy-regression \
+        install-deploy-tools deploy-plan deploy-render deploy-validate deploy-apply gcp-preflight \
+        lock lock-upgrade docker-build docker-smoke oracle-image \
+        eval-selfcheck eval-selfcheck-baseline eval-lanes eval-lanes-baseline \
+        nightly-scan-refs
 
 help: ## Show this help
 	@grep -hE '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) \
@@ -77,6 +139,40 @@ help: ## Show this help
 install: ## Install mangomas[dev] and sibling mango-integration-contracts
 	$(PYTHON) -m pip install -e ".[dev]"
 	$(PYTHON) -m pip install -e ./mango-integration-contracts
+
+venv-gpu: ## Export Windows ROOT/CA bundle and build the CUDA .venv-gpu environment (ENV-1)
+	$(PYTHON) scripts/bootstrap_gpu_env.py
+
+install-deploy-tools: ## Install only what deploy-plan/deploy-render need (PyYAML, lockfile-pinned)
+	$(PYTHON) -m pip install -c $(RUNTIME_LOCKFILE) pyyaml
+
+deploy-plan: ## Resolve the environment this workflow event deploys to (reads GITHUB_REF)
+	$(PYTHON) $(DEPLOY_SCRIPT) --registry $(DEPLOY_REGISTRY) --log-level $(DEPLOY_LOG_LEVEL) plan
+
+# ENVIRONMENT / IMAGE / REGION are read as shell variables ("$$X"), not make
+# expansions, so a value is never spliced into recipe text. Make exports
+# command-line variables to the recipe, so `make deploy-render ENVIRONMENT=qa`
+# works as written.
+deploy-render: ## Render ENVIRONMENT's manifest for IMAGE into RENDERED_MANIFEST
+	$(PYTHON) $(DEPLOY_SCRIPT) --registry $(DEPLOY_REGISTRY) --log-level $(DEPLOY_LOG_LEVEL) \
+	  render --environment "$$ENVIRONMENT" --image "$$IMAGE" --output "$(RENDERED_MANIFEST)" \
+	  $(addprefix --substitute-from-env ,$(DEPLOY_RENDER_ENV_VARS))
+
+deploy-validate: ## Offline registry check: render every environment (no credentials)
+	$(PYTHON) $(DEPLOY_SCRIPT) --registry $(DEPLOY_REGISTRY) --log-level $(DEPLOY_LOG_LEVEL) validate
+
+# Operator-only (needs network + ADC), so it is not in `gate` or CI. Every probe
+# is a read: ADC refresh, billing-account state, Service Usage, a TCP connect.
+# Extra flags pass through, e.g. GCP_PREFLIGHT_FLAGS="--json --require-api sqladmin.googleapis.com".
+GCP_PREFLIGHT_FLAGS ?=
+gcp-preflight: ## Read-only GCP demo pre-flight: ADC, project, billing, APIs, Postgres (spec-0049)
+	@$(PYTHON) scripts/verify_gcp_prerequisites.py $(GCP_PREFLIGHT_FLAGS)
+
+nightly-scan-refs: ## Branches the nightly security scans check out (reads NIGHTLY_SCAN_ENVIRONMENT_BRANCHES)
+	$(PYTHON) $(DEPLOY_SCRIPT) --registry $(DEPLOY_REGISTRY) --log-level $(DEPLOY_LOG_LEVEL) scan-refs
+
+deploy-apply: ## Apply RENDERED_MANIFEST to Cloud Run in REGION (the full manifest, never image-only)
+	gcloud run services replace "$(RENDERED_MANIFEST)" --region "$$REGION"
 
 ifeq ($(OS),Windows_NT)
     DEVNULL := NUL
@@ -90,7 +186,7 @@ endif
 
 # ── Quality gate (mirrors .github/workflows/ci.yml) ──────────────────────────
 
-validate-config: ## Validate .mcp.json / .claude/settings*.json JSON syntax
+validate-config: deploy-validate ## Validate .mcp.json / .claude/settings*.json JSON + the deploy registry
 	$(PYTHON) -m json.tool .mcp.json > $(DEVNULL)
 	$(PYTHON) -m json.tool .claude/settings.json > $(DEVNULL)
 	$(PYTHON) -m json.tool .claude/settings.local.json.example > $(DEVNULL)
@@ -153,7 +249,53 @@ scripts-coverage: ## scripts/ isolated coverage gate (measured floor — see SCR
 	  $(SCRIPTS_TESTS) -o addopts="" $(PYTEST_FLAGS)
 	COVERAGE_FILE=.coverage.scripts $(PYTHON) -m coverage report --show-missing --fail-under=$(SCRIPTS_FLOOR)
 
-gate: validate-config lint format-check typecheck lint-imports frontmatter protected-paths test coverage bridge-coverage contracts-coverage scripts-coverage ## Run the full pre-PR gate
+# Deliberately not a dependency of `gate` (spec-0033 R6): the probe mutates the
+# working tree, and `gate` must stay safe to run on a dirty checkout.
+guard-probe: ## Prove each manifest mutation turns its guard red, then restore
+	$(PYTHON) scripts/guard_probe.py
+
+# The Studio consumer contract (spec-0041). Mock mode is hermetic — an
+# in-process stub, no port — so CI's test job runs it; live mode needs LM
+# Studio plus LMSTUDIO_MODEL / LMSTUDIO_OVERRIDE_MODEL and stays opt-in.
+# ── Eval harness self-check (spec-0045 B1) ───────────────────────────────────
+# The `echo` target needs no LLM, so this proves the harness's own machinery —
+# exit code 3 on a failed threshold, the baseline regression diff and the
+# `--no-allow-new-failures` path — on every runner. It is a self-test, not a
+# quality gate: see evals/README.md. MUT-EVAL-01 corrupts a row and requires
+# this target to go red; tests/deploy/test_eval_selfcheck_contract.py pins the
+# flags below so a quieter invocation cannot creep in.
+EVAL_SELFCHECK_DATASET  ?= evals/datasets/selfcheck_echo_v1.jsonl
+EVAL_SELFCHECK_BASELINE ?= evals/baselines/selfcheck_echo_v1.json
+EVAL_SELFCHECK_ARGS = -d $(EVAL_SELFCHECK_DATASET) -s exact_match -t echo --min-pass-rate 1.0 --fail-on-error
+
+eval-selfcheck: ## Prove the eval harness exit codes + baseline diff still fire (echo target, no LLM)
+	$(PYTHON) -m mangomas.cli.main eval $(EVAL_SELFCHECK_ARGS) \
+	  --baseline $(EVAL_SELFCHECK_BASELINE) --no-allow-new-failures
+
+eval-selfcheck-baseline: ## Regenerate the self-check baseline report (review the diff before committing)
+	$(PYTHON) -m mangomas.cli.main eval $(EVAL_SELFCHECK_ARGS) -o $(EVAL_SELFCHECK_BASELINE)
+
+# ── Deterministic agent lanes (spec-0045 B7) ──────────────────────────────────
+# Replays evals/datasets/{planner,reviewer,safety_toolagent}_v1 through the real
+# agents with the scripted FakeLLM transcript each row carries, scores them,
+# and diffs against evals/baselines/*. No LLM, every runner. Proves agent
+# post-processing, policy refusals, the scorer contract and that each agent
+# still sends its schema / tool roster — not model quality (evals/README.md).
+EVAL_LANES_TESTS ?= tests/evals/test_dataset_lanes.py
+
+eval-lanes: ## Replay the committed agent datasets through scripted agents and diff against baselines
+	$(PYTHON) -m pytest $(EVAL_LANES_TESTS) -q --no-cov -p no:cacheprovider -o addopts="" $(PYTEST_FLAGS)
+
+eval-lanes-baseline: ## Rewrite evals/baselines/* from the current lanes (review the diff before committing)
+	EVAL_LANES_WRITE_BASELINES=1 $(PYTHON) -m pytest $(EVAL_LANES_TESTS) -q --no-cov -p no:cacheprovider -o addopts="" $(PYTEST_FLAGS)
+
+studio-probe-mock: ## Studio consumer contract against an in-process LLM stub (no network)
+	$(PYTHON) scripts/studio_consumer_probe.py --mode mock
+
+studio-probe: ## Studio consumer contract against LM Studio (needs LMSTUDIO_OVERRIDE_MODEL)
+	$(PYTHON) scripts/studio_consumer_probe.py --mode live
+
+gate: validate-config lint format-check typecheck lint-imports frontmatter protected-paths test coverage eval-selfcheck eval-lanes bridge-coverage contracts-coverage scripts-coverage ## Run the full pre-PR gate
 
 precommit: ## Run every pre-commit hook over the whole tree
 	pre-commit run --all-files
@@ -180,21 +322,35 @@ gated-suites: integration rag ## Gated suites needing no service, extra or netwo
 embeddings-local: ## Local sentence-transformers suite (needs the embeddings-local extra)
 	RUN_EMBEDDINGS_LOCAL=1 RUN_RAG=1 $(PYTHON) -m pytest tests/rag --no-cov $(PYTEST_FLAGS)
 
+numpy-regression: ## Real-NumPy scalar, gate, and SQLite regression suite (RUN_NUMPY=1; fails loudly if numpy is absent)
+	RUN_NUMPY=1 $(PYTHON) -m pytest -m numpy tests/test_utils_json_path.py tests/regression/test_aqa_20261120_defects.py --no-cov $(PYTEST_FLAGS)
+
+# Separate from embeddings-local on purpose: RUN_GPU=1 asserts a CUDA device is
+# visible and FAILS without one, so it must never ride the nightly CPU job.
+gpu: ## CUDA placement + CPU ranking parity on every visible GPU (run with PYTHON=$(PYTHON_GPU))
+	RUN_GPU=1 RUN_EMBEDDINGS_LOCAL=1 RUN_RAG=1 $(PYTHON) -m pytest -m gpu tests/rag --no-cov $(PYTEST_FLAGS)
+
 # The next three suites are gated by marker (not directory — the tests live
 # alongside their unit-test siblings), so each target selects with `-m`
 # rather than pointing at a subdirectory.
 
 gcp-secrets: ## Live GCP Secret Manager suite (needs ADC + project)
-	RUN_GCP_SECRETS=1 $(PYTHON) -m pytest tests/integration -m gcp_secrets --no-cov $(PYTEST_FLAGS)
+	RUN_INTEGRATION=1 RUN_GCP_SECRETS=1 $(PYTHON) -m pytest tests/integration -m gcp_secrets --no-cov $(PYTEST_FLAGS)
 
 gcp-trace: ## Cloud Trace exporter suite (needs the gcp extra installed)
-	RUN_GCP_TRACE=1 $(PYTHON) -m pytest tests/test_telemetry.py -m gcp_trace --no-cov $(PYTEST_FLAGS)
+	RUN_GCP_TRACE=1 $(PYTHON) -m pytest tests/test_telemetry.py tests/test_telemetry_gcp_contract.py -m gcp_trace --no-cov $(PYTEST_FLAGS)
 
 langfuse: ## Langfuse sink/source suite (needs the langfuse extra installed)
 	RUN_LANGFUSE=1 $(PYTHON) -m pytest tests/eval -m langfuse --no-cov $(PYTEST_FLAGS)
 
 gitleaks-selftest: ## Prove `secret-scan` can still fail (needs the binary `secret-scan` downloads)
 	RUN_GITLEAKS=1 $(PYTHON) -m pytest tests/deploy/test_gitleaks_config.py --no-cov $(PYTEST_FLAGS)
+
+oracle-isolation-docker: ## Live Docker oracle-isolation containment suite (needs Docker + mangomas:oracle)
+	RUN_DOCKER_ISOLATION=1 $(PYTHON) -m pytest tests/harness/test_isolation.py -m docker_isolation --no-cov $(PYTEST_FLAGS)
+
+oracle-isolation-wsl: ## Live WSL2 + bubblewrap oracle-isolation containment suite (needs WSL2 + bwrap)
+	RUN_WSL_ISOLATION=1 $(PYTHON) -m pytest tests/harness/test_isolation.py -m wsl_isolation --no-cov $(PYTEST_FLAGS)
 
 # ── Opt-in tooling (off by default; needs the network) ───────────────────────
 #
@@ -240,6 +396,66 @@ pip-audit: ## Audit the installed env AND the runtime lockfile for known CVEs (d
 	#    with pyproject; this keeps it free of known CVEs.
 	$(PYTHON) -m pip_audit -r $(RUNTIME_LOCKFILE)
 
+# ── Image ────────────────────────────────────────────────────────────────────
+
+docker-build: ## Build the production image as DOCKER_IMAGE (the Dockerfile's default extras)
+	docker build -t "$(DOCKER_IMAGE)" .
+
+docker-smoke: docker-build ## Build the image, then import every selected provider's SDK + create_app inside it
+	docker run --rm "$(DOCKER_IMAGE)" python -c "import $(IMAGE_SMOKE_IMPORTS); from mangomas.api.app import create_app; print('image smoke OK')"
+
+oracle-image: ## Build the repair-loop oracle image as ORACLE_IMAGE (Dockerfile with MANGOMAS_EXTRAS=dev)
+	docker build --build-arg MANGOMAS_EXTRAS=dev -t "$(ORACLE_IMAGE)" .
+
+# ── Lockfile ─────────────────────────────────────────────────────────────────
+# Both targets write $(RUNTIME_LOCKFILE) as $(LOCKFILE_HEADER) + pip-compile's
+# pins, passed through LOCK_NORMALIZE, which makes the output a fixed point of
+# `make lock` (so `make lock && git diff --exit-code` proves freshness in ONE
+# run) by:
+#  1. dropping the project's own line (`mangomas @ file://…` / `mangomas==…`)
+#     and its `# via` continuation — the self-referential `cloud` extra makes
+#     pip-compile emit it, and a constraints file naming the project would pin
+#     the wheel being installed to a path that does not exist in the image;
+#  2. dropping `#   -c <lockfile>` provenance lines, which `lock` adds to every
+#     pin the previous lock already held (a pin's first and second
+#     regeneration would otherwise differ), and re-collapsing a `# via` block
+#     left with one entry back to pip-compile's single-line `# via <name>` form.
+LOCK_NORMALIZE = awk ' \
+  /^mangomas([[:space:]]|==|@|\[|$$)/ { skip = 1; next } \
+  skip && /^[[:space:]]/ { next } \
+  { skip = 0 } \
+  /^[[:space:]]+\#   -c / { next } \
+  { lines[n++] = $$0 } \
+  END { \
+    for (i = 0; i < n; i++) { \
+      if (lines[i] ~ /^[[:space:]]+\# via$$/) { \
+        j = i + 1; children = 0; \
+        while (j < n && lines[j] ~ /^[[:space:]]+\#   /) { children++; j++ } \
+        if (children == 0) continue; \
+        if (children == 1) { sub(/\#   /, "\# via ", lines[i + 1]); print lines[i + 1]; i = j - 1; continue } \
+      } \
+      print lines[i] \
+    } \
+  }'
+
+lock: ## Regenerate requirements.lock additively — new names pinned, existing pins held (Linux + Python 3.11)
+	$(LOCK_GUARD)
+	$(LOCK_PYTHON) -m pip install --quiet "pip-tools==$(PIP_TOOLS_VERSION)"
+	$(LOCK_COMPILE) -c $(RUNTIME_LOCKFILE) > $(RUNTIME_LOCKFILE).compiled
+	cat $(LOCKFILE_HEADER) > $(RUNTIME_LOCKFILE).new
+	$(LOCK_NORMALIZE) $(RUNTIME_LOCKFILE).compiled >> $(RUNTIME_LOCKFILE).new
+	rm -f $(RUNTIME_LOCKFILE).compiled
+	mv $(RUNTIME_LOCKFILE).new $(RUNTIME_LOCKFILE)
+
+lock-upgrade: ## Regenerate requirements.lock from scratch — every pin may move (review the diff)
+	$(LOCK_GUARD)
+	$(LOCK_PYTHON) -m pip install --quiet "pip-tools==$(PIP_TOOLS_VERSION)"
+	$(LOCK_COMPILE) > $(RUNTIME_LOCKFILE).compiled
+	cat $(LOCKFILE_HEADER) > $(RUNTIME_LOCKFILE).new
+	$(LOCK_NORMALIZE) $(RUNTIME_LOCKFILE).compiled >> $(RUNTIME_LOCKFILE).new
+	rm -f $(RUNTIME_LOCKFILE).compiled
+	mv $(RUNTIME_LOCKFILE).new $(RUNTIME_LOCKFILE)
+
 sbom-scan: ## CycloneDX SBOM + Trivy fs scan (downloads a pinned binary; needs network, not part of gate)
 	# Same download-and-verify pattern as secret-scan. Baseline scan: findings
 	# do not fail (`--exit-code 0`); ratchet to 1 once the report has an owner.
@@ -261,6 +477,6 @@ serve: ## Run the API with reload (factory pattern required)
 
 clean: ## Remove caches and coverage artefacts
 	rm -rf .pytest_cache .mypy_cache .ruff_cache .import_linter_cache .hypothesis htmlcov \
-	       .coverage .coverage.* coverage.xml gitleaks gitleaks.tar.gz \
-	       trivy trivy.tar.gz sbom.cdx.json
+	       .coverage .coverage.* coverage.xml gitleaks gitleaks.exe gitleaks.tar.gz gitleaks.zip \
+	       trivy trivy.exe trivy.tar.gz trivy.zip sbom.cdx.json rendered-service.yaml
 	find . -type d -name __pycache__ -prune -exec rm -rf {} +

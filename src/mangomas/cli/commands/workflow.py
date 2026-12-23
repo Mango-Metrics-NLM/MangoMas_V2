@@ -7,7 +7,6 @@ adds the group.
 
 from __future__ import annotations
 
-import asyncio
 import logging
 from typing import TYPE_CHECKING
 
@@ -15,6 +14,7 @@ import typer
 
 from mangomas.cli import _runtime
 from mangomas.cli.exit_codes import EXIT_CONFIG_ERROR, EXIT_RUNTIME_ERROR
+from mangomas.composition import LLM_PROFILE_METADATA_KEY
 from mangomas.composition.agents import STRUCTURED_AGENT_FIELDS
 from mangomas.config import get_settings
 from mangomas.core import AgentRequest, Message
@@ -86,14 +86,23 @@ def workflow_run(
     definition: str | None = typer.Option(
         None, "--definition", "-f", help="Path or inline JSON graph (falls back to settings)."
     ),
+    profile: str | None = typer.Option(
+        None,
+        "--profile",
+        "-p",
+        help="Named LLM provider profile (MANGOMAS_LLM_PROFILES__<NAME>__*) for every node",
+    ),
     verbose: bool = typer.Option(False, "--verbose", "-v", help="Enable DEBUG logging"),
 ) -> None:
     """Execute a declarative workflow graph and print the final node's response."""
     _runtime.configure_cli_logging(verbose=verbose)
 
     graph = _load_workflow_or_exit(_resolve_workflow_source(definition))
-    orch = _runtime._build()
-    request = AgentRequest(messages=[Message(role="user", content=message)])
+    orch = _runtime.build_or_exit(config_exit_code=EXIT_CONFIG_ERROR)
+    # Same selector as HTTP (spec-0040 R2); every agent node dispatches the
+    # request unchanged, so one metadata key covers the whole graph.
+    metadata = {LLM_PROFILE_METADATA_KEY: profile} if profile else {}
+    request = AgentRequest(messages=[Message(role="user", content=message)], metadata=metadata)
 
     async def _run() -> str:
         try:
@@ -102,8 +111,8 @@ def workflow_run(
         finally:
             await _runtime._close_orchestrator(orch)
 
-    try:
-        typer.echo(asyncio.run(_run()))
-    except MangomasError as exc:
-        typer.echo(f"Workflow run failed: {exc}", err=True)
-        raise typer.Exit(code=EXIT_RUNTIME_ERROR) from exc
+    typer.echo(
+        _runtime.run_or_exit(
+            _run(), failure_label="Workflow run failed", runtime_exit_code=EXIT_RUNTIME_ERROR
+        )
+    )

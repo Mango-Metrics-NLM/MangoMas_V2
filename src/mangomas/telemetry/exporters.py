@@ -21,8 +21,9 @@ silently in the one place that does not assert loudly.
 
 from __future__ import annotations
 
+import sys
 from collections.abc import Callable
-from typing import Any, cast
+from typing import IO, Any, cast
 
 from opentelemetry.sdk.metrics.export import ConsoleMetricExporter, PeriodicExportingMetricReader
 from opentelemetry.sdk.trace.export import ConsoleSpanExporter
@@ -68,6 +69,32 @@ def _lazy_cloud_trace_exporter() -> Any:  # pragma: no cover - requires gcp extr
 _VALID_APP_EXPORTERS: frozenset[str] = frozenset({EXPORTER_CONSOLE, EXPORTER_GCP})
 
 
+class _StderrConsoleSpanExporter(ConsoleSpanExporter):
+    """Console span exporter whose stream resolves the live ``sys.stderr`` on every use."""
+
+    @property
+    def out(self) -> IO[Any]:
+        return sys.stderr
+
+    @out.setter
+    def out(self, _stream: IO[Any]) -> None:
+        # Ignore base constructor's initial capture so later ``sys.stderr``
+        # redirects and closed capture streams do not break export writes.
+        return None
+
+
+class _StderrConsoleMetricExporter(ConsoleMetricExporter):
+    """Console metric exporter whose stream resolves the live ``sys.stderr`` on every use."""
+
+    @property
+    def out(self) -> IO[Any]:
+        return sys.stderr
+
+    @out.setter
+    def out(self, _stream: IO[Any]) -> None:
+        return None
+
+
 def _build_span_exporter(exporter: str) -> Any:
     """Return a span exporter for the selected *exporter* token.
 
@@ -81,7 +108,11 @@ def _build_span_exporter(exporter: str) -> Any:
     if exporter == EXPORTER_GCP:
         return _lazy_cloud_trace_exporter()
     if exporter == EXPORTER_CONSOLE:
-        return ConsoleSpanExporter()
+        # stderr, not the SDK's stdout default: every CLI command shares this
+        # bootstrap, and span JSON on stdout interleaved with `chat` replies
+        # and `history` JSON lines. Diagnostics belong on stderr; stdout stays
+        # the command's result.
+        return _StderrConsoleSpanExporter()
     raise ConfigError(
         f"Unknown telemetry exporter {exporter!r}; expected one of {sorted(_VALID_APP_EXPORTERS)}."
     )
@@ -89,7 +120,7 @@ def _build_span_exporter(exporter: str) -> Any:
 
 _GCP_MONITORING_INSTALL_HINT = (
     "Cloud Monitoring metric exporter is not installed. "
-    "Install: pip install opentelemetry-exporter-gcp-monitoring"
+    "Install the optional extra: pip install 'mangomas[gcp-monitoring]'"
 )
 
 
@@ -118,7 +149,8 @@ def _build_metric_reader(exporter: str) -> Any:
     if exporter == EXPORTER_GCP:
         return PeriodicExportingMetricReader(_lazy_cloud_monitoring_exporter())
     if exporter == EXPORTER_CONSOLE:
-        return PeriodicExportingMetricReader(ConsoleMetricExporter())
+        # Same stdout/stderr split as the span exporter above.
+        return PeriodicExportingMetricReader(_StderrConsoleMetricExporter())
     raise ConfigError(
         f"Unknown telemetry exporter {exporter!r}; expected one of {sorted(_VALID_APP_EXPORTERS)}."
     )

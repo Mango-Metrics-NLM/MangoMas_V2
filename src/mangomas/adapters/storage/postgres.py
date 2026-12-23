@@ -25,7 +25,6 @@ import json
 import logging
 from types import ModuleType
 from typing import TYPE_CHECKING, Any
-from urllib.parse import urlparse
 
 from mangomas.adapters.storage._schema import (
     TURN_RECORD_COLUMNS,
@@ -34,18 +33,20 @@ from mangomas.adapters.storage._schema import (
     TurnStatus,
     postgres_column_ddl,
 )
+from mangomas.adapters.storage._url import dsn_host
 from mangomas.config import (
     DEFAULT_ERROR_DETAIL_TRUNCATE,
     DEFAULT_STORAGE_LIST_TURNS_LIMIT,
     DBSettings,
 )
-from mangomas.core.agent import AgentRequest, AgentResponse
 from mangomas.errors import PersistenceError
 from mangomas.tenancy import DEFAULT_TENANT, get_tenant
 from mangomas.utils import clock
 
 if TYPE_CHECKING:  # pragma: no cover
     import asyncpg
+
+    from mangomas.core.agent import AgentRequest, AgentResponse
 
 logger = logging.getLogger(__name__)
 
@@ -94,16 +95,9 @@ def _normalise_dsn(url: str) -> str:
     return stripped
 
 
-def _dsn_host(url: str) -> str | None:
-    """Extract the host component of a DSN for structured logging.
-
-    Returns ``None`` if the URL does not parse — never raises. The full
-    DSN is **never** logged because it may carry a password in userinfo.
-    """
-    try:
-        return urlparse(url).hostname
-    except (ValueError, AttributeError):  # pragma: no cover  -- urlparse is very lenient
-        return None
+# Shared with composition/storage.py so the factory's DEBUG record and the
+# adapter's records redact the DSN the same way (never the full URL).
+_dsn_host = dsn_host
 
 
 def _driver_failures(driver: ModuleType) -> tuple[type[BaseException], ...]:
@@ -195,7 +189,9 @@ class PostgresRepository:
         if self._pool is not None:
             return self._pool
         async with self._init_lock:
-            if self._pool is not None:  # pragma: no cover  -- race coverage
+            if self._pool is not None:
+                # Lost the race: another waiter published the pool while we
+                # queued for the lock. Reuse it rather than build a second.
                 return self._pool
             import asyncpg  # noqa: PLC0415
 
@@ -263,22 +259,24 @@ class PostgresRepository:
             self._pool = pool
             return pool
 
-    async def save_turn(
+    async def _insert_turn_row(
         self,
+        *,
+        op_name: str,
         agent: str,
         request: AgentRequest,
-        response: AgentResponse,
+        response_payload: dict[str, Any],
+        status: TurnStatus,
+        error_code: str | None = None,
+        error: str | None = None,
     ) -> int:
-        """Persist a single turn; returns the new row id."""
+        """Persist one row into ``turns`` and translate driver errors uniformly."""
         import asyncpg  # noqa: PLC0415
 
         tenant = get_tenant()
         try:
             # Inside the ``try``: pool creation is an I/O boundary like any
-            # other. With it outside, connection-refused, bad-credentials,
-            # wrong-database and connect-timeout escaped the typed vocabulary
-            # and surfaced raw — including into the *unauthenticated* /readyz
-            # body, which publishes ``str(exc)`` of whatever the repo raises.
+            # other so connection/auth/timeout errors surface as PersistenceError.
             pool = await self._ensure_pool()
             async with pool.acquire() as conn:
                 row_id = await conn.fetchval(
@@ -287,43 +285,52 @@ class PostgresRepository:
                     "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id",
                     clock.now(),
                     agent,
-                    # model_dump(mode="json"), not model_dump_json(): the jsonb
-                    # codec registered in _ensure_pool applies json.dumps on the
-                    # way out, so handing it an already-serialised string stored
-                    # a JSON *scalar* and read back a str — while SQLiteRepository
-                    # returns a dict. That broke the row-shape parity the codec
-                    # comment claims, and no test covered the shape.
+                    # model_dump(mode="json"): the registered jsonb codec applies json.dumps.
                     request.model_dump(mode="json"),
-                    response.model_dump(mode="json"),
+                    response_payload,
                     tenant,
                     TURN_SCHEMA_VERSION,
-                    str(TurnStatus.OK),
-                    None,
-                    None,
+                    str(status),
+                    error_code,
+                    error,
                 )
         except _driver_failures(asyncpg) as exc:
-            # ``logger.error``, not ``logger.exception``: the traceback renders
-            # ``str(exc)``, and now that connection failures reach this handler
-            # that body can be ``password authentication failed for user "…"``.
-            # Same rule as ``_terminate_quietly`` — the type name only.
+            # Type name only: raw exc text can leak credentials in /readyz,
+            # HTTP 500 error details, or logs.
             logger.error(
-                "Postgres save_turn failed",
+                "Postgres %s failed",
+                op_name,
                 extra={"error": type(exc).__name__, "dsn_host": _dsn_host(self._dsn)},
             )
             raise PersistenceError(
                 "Failed to persist turn",
-                detail=f"{type(exc).__name__}: {exc}"[:DEFAULT_ERROR_DETAIL_TRUNCATE],
-            ) from exc
+                detail=type(exc).__name__,
+            ) from None
         int_id = int(row_id)
-        logger.debug(
-            "Postgres save_turn persisted",
-            extra={
-                "row_id": int_id,
-                "agent": agent,
-                "dsn_host": _dsn_host(self._dsn),
-            },
-        )
+        debug_extra: dict[str, Any] = {
+            "row_id": int_id,
+            "agent": agent,
+            "dsn_host": _dsn_host(self._dsn),
+        }
+        if error_code is not None:
+            debug_extra["error_code"] = error_code
+        logger.debug("Postgres %s persisted", op_name, extra=debug_extra)
         return int_id
+
+    async def save_turn(
+        self,
+        agent: str,
+        request: AgentRequest,
+        response: AgentResponse,
+    ) -> int:
+        """Persist a single turn; returns the new row id."""
+        return await self._insert_turn_row(
+            op_name="save_turn",
+            agent=agent,
+            request=request,
+            response_payload=response.model_dump(mode="json"),
+            status=TurnStatus.OK,
+        )
 
     async def save_failed_turn(
         self,
@@ -333,56 +340,16 @@ class PostgresRepository:
         error_code: str,
         error: str,
     ) -> int:
-        """Persist a dispatch that raised; returns the new row id.
-
-        Parity with :meth:`SQLiteRepository.save_failed_turn` — the same row
-        shape, the same ``status``/``error_code``/``error`` semantics, and the
-        same empty-object ``response`` for a turn that never produced one. A
-        deployment that swaps backends must not change what its audit trail
-        can answer.
-        """
-        import asyncpg  # noqa: PLC0415
-
-        tenant = get_tenant()
-        truncated = error[:DEFAULT_ERROR_DETAIL_TRUNCATE]
-        try:
-            pool = await self._ensure_pool()
-            async with pool.acquire() as conn:
-                row_id = await conn.fetchval(
-                    "INSERT INTO turns (ts, agent, request, response, tenant, "
-                    "schema_version, status, error_code, error) "
-                    "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id",
-                    clock.now(),
-                    agent,
-                    request.model_dump(mode="json"),
-                    {},
-                    tenant,
-                    TURN_SCHEMA_VERSION,
-                    str(TurnStatus.ERROR),
-                    error_code,
-                    truncated,
-                )
-        except _driver_failures(asyncpg) as exc:
-            # Type name only — see the note in ``save_turn``.
-            logger.error(
-                "Postgres save_failed_turn failed",
-                extra={"error": type(exc).__name__, "dsn_host": _dsn_host(self._dsn)},
-            )
-            raise PersistenceError(
-                "Failed to persist turn",
-                detail=f"{type(exc).__name__}: {exc}"[:DEFAULT_ERROR_DETAIL_TRUNCATE],
-            ) from exc
-        int_id = int(row_id)
-        logger.debug(
-            "Postgres save_failed_turn persisted",
-            extra={
-                "row_id": int_id,
-                "agent": agent,
-                "error_code": error_code,
-                "dsn_host": _dsn_host(self._dsn),
-            },
+        """Persist a dispatch that raised; returns the new row id."""
+        return await self._insert_turn_row(
+            op_name="save_failed_turn",
+            agent=agent,
+            request=request,
+            response_payload={},
+            status=TurnStatus.ERROR,
+            error_code=error_code,
+            error=error[:DEFAULT_ERROR_DETAIL_TRUNCATE],
         )
-        return int_id
 
     async def list_turns(
         self, limit: int = DEFAULT_STORAGE_LIST_TURNS_LIMIT
@@ -403,15 +370,15 @@ class PostgresRepository:
                     limit,
                 )
         except _driver_failures(asyncpg) as exc:
-            # Type name only — see the note in ``save_turn``.
+            # Type name only — see the note in ``_insert_turn_row``.
             logger.error(
                 "Postgres list_turns failed",
                 extra={"error": type(exc).__name__, "dsn_host": _dsn_host(self._dsn)},
             )
             raise PersistenceError(
                 "Failed to list turns",
-                detail=f"{type(exc).__name__}: {exc}"[:DEFAULT_ERROR_DETAIL_TRUNCATE],
-            ) from exc
+                detail=type(exc).__name__,
+            ) from None
         # Built from the shared column tuple so a new record column reaches both
         # backends' reads at once; ``id`` and ``ts`` keep their bespoke coercion
         # because asyncpg hands back an int and a datetime where SQLite returns
@@ -440,7 +407,7 @@ class PostgresRepository:
         """
         try:
             pool.terminate()
-        except Exception as exc:  # pragma: no cover  -- defensive
+        except Exception as exc:
             logger.warning(
                 "Postgres pool terminate raised",
                 extra={"error": type(exc).__name__, "dsn_host": _dsn_host(self._dsn)},

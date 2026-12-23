@@ -20,24 +20,10 @@ import re
 from typing import Any
 
 from mangomas.errors import ConfigError
+from mangomas.eval._options import require_bool
 from mangomas.eval.protocol import Scorer, ScorerContext, ScoreResult
 from mangomas.eval.registry import scorer_registry
-
-_FLAG_BY_NAME: dict[str, re.RegexFlag] = {
-    "ignorecase": re.IGNORECASE,
-    "multiline": re.MULTILINE,
-    "dotall": re.DOTALL,
-}
-
-
-def _resolve_flags(names: list[str]) -> int:
-    flags = 0
-    for name in names:
-        flag = _FLAG_BY_NAME.get(name.lower())
-        if flag is None:
-            raise ConfigError(f"unknown regex flag {name!r}; valid: {sorted(_FLAG_BY_NAME)}")
-        flags |= flag
-    return flags
+from mangomas.utils.regex_flags import resolve_regex_flags
 
 
 class RegexMatchScorer:
@@ -46,7 +32,7 @@ class RegexMatchScorer:
     name = "regex_match"
 
     def __init__(self, *, flags: list[str] | None = None, fullmatch: bool = False) -> None:
-        self._flags = _resolve_flags(flags or [])
+        self._flags = resolve_regex_flags(flags or [])
         self._fullmatch = fullmatch
 
     async def score(
@@ -76,8 +62,13 @@ class RegexMatchScorer:
 
 def _regex_match_factory(options: dict[str, Any]) -> Scorer:
     raw_flags = options.get("flags", [])
-    flags = [str(f) for f in raw_flags] if isinstance(raw_flags, (list, tuple)) else []
-    return RegexMatchScorer(flags=flags, fullmatch=bool(options.get("fullmatch", False)))
+    if not isinstance(raw_flags, list | tuple):
+        # Factory-time rule: a mistyped option (``"flags": "ignorecase"``) is a
+        # config error, not silently no flags.
+        raise ConfigError("regex_match: 'flags' option must be a list of flag names")
+    flags = [str(f) for f in raw_flags]
+    fullmatch = require_bool(options, "fullmatch", default=False, owner="regex_match")
+    return RegexMatchScorer(flags=flags, fullmatch=fullmatch)
 
 
 scorer_registry.register("regex_match", _regex_match_factory)

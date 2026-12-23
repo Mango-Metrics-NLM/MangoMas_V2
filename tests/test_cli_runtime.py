@@ -17,9 +17,12 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
+import typer
 
 from mangomas.cli import _runtime
 from mangomas.core import Orchestrator
+from mangomas.errors import ConfigError, LLMUnavailable
+from tests.constants import EXIT_CONFIG_ERROR, EXIT_RUNTIME_ERROR
 
 
 async def test_build_returns_a_real_orchestrator(
@@ -333,3 +336,106 @@ def test_config_error_is_not_swallowed_as_a_logging_problem(
 
     with pytest.raises(ValueError, match="invalid MANGOMAS_ setting"):
         _runtime.configure_cli_logging(verbose=False)
+
+
+# ── build_or_exit (branch audit, Tier A) ─────────────────────────────────────
+
+
+def test_build_or_exit_returns_what_build_returns(monkeypatch: pytest.MonkeyPatch) -> None:
+    sentinel = object()
+    monkeypatch.setattr(_runtime, "_build", lambda: sentinel)
+    assert _runtime.build_or_exit(config_exit_code=EXIT_CONFIG_ERROR) is sentinel
+
+
+def test_build_or_exit_maps_a_mangomas_error_to_the_config_exit(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def _boom() -> Orchestrator:
+        raise ConfigError("bad settings", detail="db.provider='nope'")
+
+    monkeypatch.setattr(_runtime, "_build", _boom)
+    with pytest.raises(typer.Exit) as excinfo:
+        _runtime.build_or_exit(config_exit_code=EXIT_CONFIG_ERROR)
+    assert excinfo.value.exit_code == EXIT_CONFIG_ERROR
+    assert "Configuration error: bad settings (db.provider='nope')" in capsys.readouterr().err
+
+
+def test_build_or_exit_lets_a_genuine_crash_propagate(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Only the typed family is a *configuration* problem; anything else is a bug."""
+
+    def _crash() -> Orchestrator:
+        raise RuntimeError("not a config problem")
+
+    monkeypatch.setattr(_runtime, "_build", _crash)
+    with pytest.raises(RuntimeError):
+        _runtime.build_or_exit(config_exit_code=EXIT_CONFIG_ERROR)
+
+
+def test_build_or_exit_maps_a_missing_optional_extra_to_the_config_exit(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Every lazy SDK import raises ``ImportError(<install hint>)`` from an adapter
+    constructor, i.e. inside ``_build()``. That used to escape as a traceback with
+    exit 1. Mutation (proved while writing): deleting the ``except ImportError``."""
+    hint = "Vertex AI SDK is not installed. Install the optional extra: pip install 'x[y]'"
+
+    def _missing_extra() -> Orchestrator:
+        raise ImportError(hint)
+
+    monkeypatch.setattr(_runtime, "_build", _missing_extra)
+    with pytest.raises(typer.Exit) as excinfo:
+        _runtime.build_or_exit(config_exit_code=EXIT_CONFIG_ERROR)
+    assert excinfo.value.exit_code == EXIT_CONFIG_ERROR
+    assert f"Missing optional dependency: {hint}" in capsys.readouterr().err
+
+
+# ── run_or_exit ───────────────────────────────────────────────────────────────
+
+
+async def _returns(value: object) -> object:
+    return value
+
+
+async def _raises(exc: BaseException) -> object:
+    raise exc
+
+
+def test_run_or_exit_returns_what_the_coroutine_returns() -> None:
+    sentinel = object()
+    result = _runtime.run_or_exit(
+        _returns(sentinel), failure_label="Chat failed", runtime_exit_code=EXIT_RUNTIME_ERROR
+    )
+    assert result is sentinel
+
+
+def test_run_or_exit_maps_a_mangomas_error_to_the_runtime_exit(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Mutation (proved while writing): narrowing the except to ``ConfigError``."""
+    exc = LLMUnavailable("LM Studio unreachable", detail="ConnectError: refused")
+    with pytest.raises(typer.Exit) as excinfo:
+        _runtime.run_or_exit(
+            _raises(exc), failure_label="Chat failed", runtime_exit_code=EXIT_RUNTIME_ERROR
+        )
+    assert excinfo.value.exit_code == EXIT_RUNTIME_ERROR
+    assert "Chat failed: LM Studio unreachable (ConnectError: refused)" in capsys.readouterr().err
+
+
+def test_run_or_exit_omits_an_empty_detail(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(typer.Exit):
+        _runtime.run_or_exit(
+            _raises(LLMUnavailable("down")),
+            failure_label="Chat failed",
+            runtime_exit_code=EXIT_RUNTIME_ERROR,
+        )
+    err = capsys.readouterr().err.strip()
+    assert err.splitlines()[-1] == "Chat failed: down"
+
+
+def test_run_or_exit_lets_a_genuine_crash_propagate() -> None:
+    with pytest.raises(RuntimeError):
+        _runtime.run_or_exit(
+            _raises(RuntimeError("bug")),
+            failure_label="Chat failed",
+            runtime_exit_code=EXIT_RUNTIME_ERROR,
+        )

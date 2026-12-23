@@ -41,6 +41,19 @@ DEFAULT_EVAL_PARALLELISM: int = 1
 DEFAULT_EVAL_FAIL_FAST: bool = False
 
 
+# Trials per row (spec-0046 / reliability plan C1). ``1`` is today's single
+# attempt, byte-identical. ``k > 1`` repeats every row ``k`` times and a row
+# passes only when *all* ``k`` trials pass, so ``passed / dataset_size`` is
+# pass^k — the reliability metric of record — and the per-trial average is
+# reported beside it as ``trial_pass_rate`` (the pass@1 estimate).
+DEFAULT_EVAL_TRIALS: int = 1
+
+# Per-slice aggregates (spec-0045 B6): rows are grouped by this key of their
+# ``metadata``; rows without it are simply unsliced. Reporting only — nothing
+# gates on a slice.
+DEFAULT_EVAL_SLICE_KEY: str = "category"
+
+
 # Quality-gate defaults — all OFF so existing runs keep exit code 0 on success.
 # ``min_mean_score`` / ``min_pass_rate`` stay ``None`` (no threshold). When a
 # threshold is set the CLI exits 3 if the report falls below it.
@@ -55,6 +68,29 @@ DEFAULT_EVAL_MIN_PASS_RATE: float | None = None
 
 DEFAULT_EVAL_FAIL_ON_ERROR: bool = False
 
+
+# Reliability threshold on ``EvalReport.pass_pow_k`` (spec-0046). ``None``
+# keeps the gate blind to it. Unlike the cost gate it fails *closed*: a run
+# with ``trials < 2`` cannot measure pass^k, so the gate fails rather than
+# skipping (a reliability gate that passes on a single trial is vacuous).
+DEFAULT_EVAL_MIN_PASS_POW_K: float | None = None
+
+# Judge calibration (spec-0047 / reliability plan C2). ``llm_judge`` grades
+# through the system-under-test's own client, so its scores are self-grading
+# until a calibration record says otherwise. ``judge_calibration_path`` names
+# that record; the thresholds below are the acceptance policy applied to it.
+# With no record (the default) judge scores are reported but excluded from
+# the gate verdict — dispatch and every non-judge run are untouched.
+DEFAULT_EVAL_JUDGE_CALIBRATION_PATH: str | None = None
+DEFAULT_EVAL_JUDGE_CALIBRATION_MAX_AGE_DAYS: int = 180
+DEFAULT_EVAL_JUDGE_MIN_KAPPA: float = 0.8
+DEFAULT_EVAL_JUDGE_MIN_RHO: float = 0.85
+DEFAULT_EVAL_JUDGE_MIN_SAMPLE_SIZE: int = 200
+# Named LLM profile the judge grades through (spec-0048). ``None`` keeps the
+# shared client — the system under test's own model, i.e. self-grading. Must
+# name a ``MANGOMAS_LLM_PROFILES__<NAME>`` profile; its model is what a
+# calibration record has to cover.
+DEFAULT_EVAL_JUDGE_PROFILE: str | None = None
 
 # Cost dimension (Kapoor 2024 / analysis §9.B) — default OFF. USD is not a
 # unit score, so these are unbounded-above non-negative floats. The per-row
@@ -88,6 +124,19 @@ EVAL_COST_INPUT_TOKENS_METADATA_KEY: str = "input_tokens"
 EVAL_COST_OUTPUT_TOKENS_METADATA_KEY: str = "output_tokens"
 
 
+# Measured usage (spec-0045 B2/B3). An LLM adapter that reports token usage
+# accumulates it per eval row; the target copies the totals onto
+# ``TargetOutcome.metadata[EVAL_USAGE_METADATA_KEY]`` as a mapping of
+# ``input_tokens`` / ``output_tokens`` (the two cost keys above) plus
+# ``llm_calls``. ``cost_budget`` trusts this block — and only this block — over
+# anything the dataset declared, and only when at least one call was counted,
+# so "the adapter was silent" never reads as "the run was free".
+EVAL_USAGE_METADATA_KEY: str = "usage"
+
+
+EVAL_USAGE_LLM_CALLS_KEY: str = "llm_calls"
+
+
 # Regression / baseline gating — default OFF. A baseline is a prior json_file
 # report artifact; the gate fails (exit 3) when the current run drops below it
 # by more than the configured tolerance, or introduces new row failures.
@@ -117,7 +166,7 @@ DEFAULT_EVAL_WEBHOOK_TIMEOUT_SECONDS: float = 10.0
 # Forward-compatible config version marker. Bump when EvalSettings grows a
 # field that needs migration; a config declaring a *higher* version than the
 # code supports logs a warning rather than crashing.
-DEFAULT_EVAL_SCHEMA_VERSION: int = 1
+DEFAULT_EVAL_SCHEMA_VERSION: int = 2
 
 
 class EvalSettings(BaseModel):
@@ -135,6 +184,11 @@ class EvalSettings(BaseModel):
     output_dir: str = DEFAULT_EVAL_OUTPUT_DIR
     parallelism: int = DEFAULT_EVAL_PARALLELISM
     fail_fast: bool = DEFAULT_EVAL_FAIL_FAST
+    # Trials per row (spec-0046): ``1`` is a single attempt; ``k`` makes the
+    # row's verdict the conjunction of ``k`` attempts (pass^k).
+    trials: int = DEFAULT_EVAL_TRIALS
+    # Row-metadata key the report's per-slice aggregates group by (spec-0045 B6).
+    slice_key: str = DEFAULT_EVAL_SLICE_KEY
     # Free-form per-scorer options (e.g. ``{"threshold": 0.8}``). Forwarded
     # verbatim to the scorer's factory.
     scorer_options: dict[str, object] = Field(default_factory=dict)
@@ -163,6 +217,20 @@ class EvalSettings(BaseModel):
     fail_on_error: bool = DEFAULT_EVAL_FAIL_ON_ERROR
     # USD, not a ``[0, 1]`` score. ``None`` keeps the gate cost-blind.
     max_mean_cost_usd: float | None = DEFAULT_EVAL_MAX_MEAN_COST_USD
+    # Reliability threshold on ``pass_pow_k`` ``[0, 1]`` (spec-0046); needs
+    # ``trials >= 2`` at run time or the gate fails closed.
+    min_pass_pow_k: float | None = DEFAULT_EVAL_MIN_PASS_POW_K
+
+    # ── Judge calibration (spec-0047) ─────────────────────────────────────────
+    # Record the ``llm_judge`` scorer is calibrated by, and the acceptance
+    # policy applied to it (kappa OR rho suffices). Unset path = uncalibrated.
+    judge_calibration_path: str | None = DEFAULT_EVAL_JUDGE_CALIBRATION_PATH
+    judge_calibration_max_age_days: int = DEFAULT_EVAL_JUDGE_CALIBRATION_MAX_AGE_DAYS
+    judge_min_kappa: float = DEFAULT_EVAL_JUDGE_MIN_KAPPA
+    judge_min_rho: float = DEFAULT_EVAL_JUDGE_MIN_RHO
+    judge_min_sample_size: int = DEFAULT_EVAL_JUDGE_MIN_SAMPLE_SIZE
+    # Profile the judge grades through (spec-0048); None = the shared client.
+    judge_profile: str | None = DEFAULT_EVAL_JUDGE_PROFILE
 
     # ── Regression / baseline gating (CI) — default OFF ───────────────────────
     baseline_path: str | None = DEFAULT_EVAL_BASELINE_PATH
@@ -192,6 +260,9 @@ class EvalSettings(BaseModel):
         for label, value in (
             ("min_mean_score", self.min_mean_score),
             ("min_pass_rate", self.min_pass_rate),
+            ("min_pass_pow_k", self.min_pass_pow_k),
+            ("judge_min_kappa", self.judge_min_kappa),
+            ("judge_min_rho", self.judge_min_rho),
             ("max_mean_score_drop", self.max_mean_score_drop),
             ("max_pass_rate_drop", self.max_pass_rate_drop),
         ):
@@ -204,6 +275,14 @@ class EvalSettings(BaseModel):
                 "eval.max_mean_cost_usd must be a finite number >= 0.0; "
                 f"got {self.max_mean_cost_usd}"
             )
+        for label, count in (
+            ("parallelism", self.parallelism),
+            ("trials", self.trials),
+            ("judge_calibration_max_age_days", self.judge_calibration_max_age_days),
+            ("judge_min_sample_size", self.judge_min_sample_size),
+        ):
+            if count < 1:
+                raise ValueError(f"eval.{label} must be >= 1; got {count}")
         if self.schema_version > DEFAULT_EVAL_SCHEMA_VERSION:
             logger.warning(
                 "Eval config declares a future schema_version; reading with current code",

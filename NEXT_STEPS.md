@@ -8,6 +8,257 @@ extension, backwards-compatible contracts.
 
 ---
 
+## Overlay: Governed self-improvement loop — decision records (2026-11-23, ADR-0042 Proposed)
+
+A proposal to let MangoMas improve its own repository in a loop was checked
+against the code and the 2025–26 literature
+([deep dive](docs/analysis/20261123-self-improvement-loop-deep-dive.md)).
+Verdict: do not close the loop until acceptance is computed by something the
+loop cannot influence. [ADR-0042](docs/adr/0042-governed-self-improvement-loop.md)
+(Proposed) records the design: agents propose, code from the base branch
+verifies, the maintainer promotes. The
+[delivery plan](docs/plans/20261123T000000Z-governed-self-improvement-loop-plan.md)
+sequences M1–M8; nothing after M0 starts until the ADR is accepted.
+
+Next, in order:
+
+1. M1 — trusted base and a scope check anchored on the default branch
+   ([spec-0052](specs/0052-loop-trusted-base-scope-check.md)).
+2. M2 — machine-readable backlog
+   ([spec-0053](specs/0053-machine-readable-backlog.md)).
+3. M3 — the propose stage, an architecture-proposal pipeline ending in human
+   approval ([spec-0054](specs/0054-architecture-proposal-pipeline.md)).
+4. M4 — evidence ledger and the false-accept rate
+   ([spec-0055](specs/0055-loop-evidence-ledger.md)).
+
+Corrections to the proposal, recorded so they are not re-litigated: the
+mutation proof already runs in CI (`Guard falsifiability probe`, 84 manifest
+entries); loop acceptance already parses JSON (`json_field`); composite loop
+bodies have two blockers, not one: a loop body is a single agent name, and a
+sequence cannot be a step (`WorkflowStep` excludes `SequenceNode`).
+
+Admin actions (repository settings, not files): confirm which checks are
+required on `dev`, `qa` and `main`; add `Guard falsifiability probe` now and
+`Loop scope check` after M1, each with its source pinned to GitHub Actions.
+
+---
+
+## Overlay: Soft-deploy mangomas-dev live + honest v0.5.0 (2026-11-20)
+
+Shipped: billing + GCP slice + WIF smoke, `/health`+`/ready` probes (Cloud Run
+known-issues: avoid public `*z` paths; exact `/healthz` is GFE HTML 404),
+filmed authenticated chat + plan→tool→reviewer on
+`https://mangomas-dev-…run.app`, local LM Studio companion, historical
+annotated tag `v0.4.0` @ `e4139d6` (no Release), GitHub Release `v0.5.0` with
+**prod deploy gated** until prod GCP secrets exist. A5 = agent-target profile
+only; **A5b** pipeline/fan_out deferred (`mango-eval-dev`).
+
+Follow-ups (updated on `sdlc/release-0.5.1`):
+- **Completed (`dev` → `qa` → `main` promoted):** Decomposed `scripts/verify_gcp_prerequisites.py` (`_gcp_preflight_plan.py`, `_gcp_preflight_probes.py`, plus existing `_gcp_postgres_probe.py`) and `scripts/deploy_environment.py` (`_deploy_registry.py`, `_deploy_render.py`) behind permanent facades; extracted reusable skills `mango-soft-deploy` and `mango-supply-chain` (`mango-ci-dev`) with deterministic corpus partition/link guards; fixed AQA `D-1..D-6` (`eval/gate.py`, `eval/runner.py`, `eval/_serialize.py`, `eval/scorers/llm_judge.py`, `harness/repair_sandbox.py`, `_deploy_registry.py`) and synced C1/C4, `.dockerignore`, `.gitleaks.toml`, `CHANGELOG.md`, `regression.md`, and `rca-20261120.md`. Promoted cleanly via PR #156 (`dev`), PR #157 (`qa`), and PR #158 (`main`), verified with `nightly.yml` multi-branch run `44962784238` and back-merges PR #160/#161 (`00a1f0b`); release branch `sdlc/release-0.5.1` cuts version `0.5.1` (`prod` tag/Release gated pending explicit approval).
+- **Deferred (intentional boundaries):** `src/mangomas/core/orchestrator/_client.py` (protected path requiring `BREAKING-CHANGE` trailer), `A5b` `llm_profile` forwarding in `eval/targets/{pipeline,fan_out}.py`, and remaining backlog skill candidates (`mango-local-e2e`, `mango-contract-sync`, `mango-aqa-pr-handoff` in `docs/tooling/claude-code-ecosystem.md`).
+
+---
+
+## Overlay: Post-cutover main parity, live E2E & enterprise governance sync (2026-11-16, spec-0051)
+
+Verified full parity across `origin/dev@45e04fa`, `origin/qa@a45d6cd`, and
+`origin/main@b3f7c76` (`git diff origin/main origin/dev` empty) across P1
+(`.venv`), P2 CUDA (`.venv-gpu`, 2× RTX 5060), Postgres testcontainers, Docker
+/ WSL2 oracle isolation, offline GCP preflight + Cloud Trace, live LM Studio,
+and live no-mock TCP / CLI / bridge / GPU / eval runs (`docs/testing/rca-20261115.md`):
+
+- Fixed container image smoke (`D-1`: `Makefile`, `tests/constants/deploy.py`,
+  `deploy/README.md`), bounded readiness probes + finite/NumPy scalar validation
+  (`D-2` / `D-5`: `APISettings.ready_timeout_seconds`, `api/health.py`,
+  `api/app.py`, `api/routes/system.py`), and `MANGOMAS_EVAL__OUTPUT_DIR`
+  default artifact paths + finite gating bounds (`D-3` / `D-5`: `eval/sink.py`,
+  `cli/commands/{_eval_config,eval}.py`).
+- Hardened `.gitignore`, `.dockerignore`, `.gitleaks.toml`, `Makefile clean`,
+  and shared repo-walk filtering (`is_ignored_repo_walk_path`) for secondary
+  virtualenvs (`.venv-*`, `venv/`) and local `uv.lock` / `.uv/` artifacts (`D-6`).
+- Synced C1–C4 architecture diagrams, observability/eval docs, `README.md`,
+  `AGENTS.md`, `CLAUDE.md`, `.claude/agents/*`, `.claude/skills/*`, deterministic
+  red-first regression + enterprise contract suites, and `MUT-AQA-1115-01..04`
+  in `scripts/guard_probe_manifest.json` (`D-4` / `D-7`).
+- Recorded god-file decomposition inventory (`>= 300` lines, led by non-protected
+  `scripts/verify_gcp_prerequisites.py` 1072 lines, `scripts/deploy_environment.py`
+  910 lines, `scripts/lint_agent_frontmatter.py` 791 lines, `src/mangomas/eval/runner.py`
+  699 lines, `eval/gate.py` 486 lines, `harness/repair_sandbox.py` 440 lines, and
+  protected `core/orchestrator/_client.py` 721 lines) and reusable skill/agent
+  extraction candidates (`docs/tooling/claude-code-ecosystem.md` +
+  `mango-decompose` for any future package split).
+
+---
+
+## Overlay: GCP local-CLI demo and pre-flight (2026-11-09, spec-0049)
+
+Landed: `make gcp-preflight` (read-only ADC / project / billing-account /
+required-API / Postgres-endpoint checks), `.env.gcp-demo`, the GCP runbook,
+offline contract suites, the `mango-gcp-demo` skill. An operator run on
+2026-11-09 found that a project can report `billingEnabled=true` while its
+billing account is closed: every Vertex call returned `PERMISSION_DENIED`,
+and the original 3-check pre-flight still passed. The `billing` check now
+reads the account's `open` flag.
+
+Follow-ups, each needing its own spec and `src/` change, ordered by risk:
+
+1. ~~**Vertex SDK migration (high).**~~ **Resolved (`PR #135` / `874aece`, synced `spec-0051`):**
+   `adapters/llm/vertex/{_sdk,_client}.py` and `adapters/embeddings/vertex.py`
+   now construct isolated `google.genai.Client(vertexai=True, ...)` handles with
+   async/sync `close_genai_client` teardown (`_genai.py`) and
+   `google.genai.errors.*` mapping (`_vertex_errors.py`) behind unchanged
+   `LLMClient` / `EmbeddingClient` protocols; `Makefile` / `PROVIDER_REQUIREMENTS`
+   image smoke and `.claude`/architecture docs align on `google.genai`.
+2. **Permission vs. bad-response error codes (medium).** A billing or IAM
+   `PERMISSION_DENIED` is persisted as `error_code="llm_bad_response"`, so
+   operators can't tell an environment fault from a model fault without
+   reading the stack. Add a typed permission error to the Vertex mapping.
+3. **Embedding output dimensionality (medium).** `gemini-embedding-001`
+   defaults to 3072 dimensions; the adapter passes no `output_dimensionality`.
+   An opt-in `MANGOMAS_EMBEDDINGS__OUTPUT_DIMENSIONALITY` would let a model
+   switch keep an existing collection.
+4. ~~**Retired live-test default (low).**~~ **Resolved (spec-0050 / D-12):** `tests/constants/live.py`
+   `DEFAULT_VERTEX_TEST_MODEL` and `docs/testing/vertex-e2e.md` now default to
+   `"gemini-2.5-flash"` instead of the retired `"gemini-1.5-flash"`.
+5. **Branch-drift guard (low).** A pre-PR check that reports ahead/behind
+   against the default branch and spec/ADR number collisions. This work began
+   on a branch 86 commits behind trunk whose spec number (0039) was already
+   taken.
+6. **Orchestrator decomposition candidate.** `core/orchestrator/_client.py`
+   (616 lines, protected path) is the largest `src/` module. Measure before
+   any split (the `mango-decompose` skill).
+
+---
+
+## Overlay: Origin-delta AQA & pre-PR enterprise hardening (2026-11-12, spec-0050)
+
+Completed against `origin/feat/initial-release@9f14fe4` and `origin/main@beb01bf`:
+
+- Fixed fifteen defects (`D-1`..`D-15`) spanning CLI `eval`/`rag` bounds & resource
+  cleanup, IEEE-754 finiteness + cosine clamping across scorers/predicates/`ToolPolicy`/`load_baseline`,
+  `mango_bridge` slug/timeout guards, `merge_gate_results` calibration flag preservation,
+  `mango_contracts.authority` dataclass/BaseModel/set traversal, Ring 1–3 oracle isolation
+  (`None`, `Docker`, `WSL`), frontmatter/destructive-bash Windows canonicalization,
+  `GCPSecretManagerProvider` `SecretManagerServiceClient` P2 typing, `telemetry/tracing.py`
+  `_LiveStderrHandler`, and `mangomas.config.validate_cli_token` facade parity.
+- Synced `.gitignore`, `.dockerignore`, `.gitleaks.toml` (`.venv-gpu/` + `gitleaks.exe`
+  allowlist paired with `tests/deploy/test_gitleaks_config.py`), C4 architecture diagrams,
+  Vertex/eval docs, README scorer matrix, CHANGELOG, skills, and `docs/testing/rca-20261112.md`.
+- Completed code-hygiene & decomposition follow-up: extracted shared stdlib helpers
+  (`src/mangomas/utils/json_path.py`, `scripts/_logging.py`,
+  `scripts/_frontmatter_hooks.py`, `scripts/_gcp_postgres_probe.py`), decomposed
+  `eval/runner.py` and `postgres.py` helpers, fixed `Makefile` `.PHONY` parity,
+  hardened NumPy scalar / `SentenceTransformersEmbeddingClient._encode` / `mango_bridge`
+  `max_steps` validation with structured logging, added `tests/test_utils_json_path.py`
+  and logging/NumPy/bridge regression tests, and cataloged extraction candidates
+  (`mango-supply-chain`, `mango-local-e2e`, `mango-contract-sync`,
+  `mango-aqa-pr-handoff`) in `docs/tooling/claude-code-ecosystem.md`.
+- Remaining environment gate (`ENV-3`): grant `roles/billing.viewer` / open billing
+  on project `hrmtrain` before running live billable `make vertex` and `make gcp-secrets`.
+
+---
+
+## Overlay: Origin-delta AQA and harness sandbox hardening (2026-11-06)
+
+Two sequential origin-delta deliveries validated and hardened the tree against
+`origin/feat/initial-release@6fbf689`:
+
+- **spec-0042 (origin-delta AQA)** ran every lane against the `eb0a086..6fbf689`
+  delta (PR #111 + PR #115) and fixed two boundary-translation defects (`D-1`,
+  `D-2`): `SQLiteRepository.__init__` and `SqliteResultsSink.__init__` now
+  translate `ValueError` from `path_from_sqlite_url` into `ConfigError`, so
+  `MANGOMAS_DB__URL=sqlite:///` and
+  `MANGOMAS_EVAL__SINK_OPTIONS='{"sqlite_results":{"db_path":"sqlite:///"}}'`
+  exit `2` (`EXIT_CONFIG_ERROR`) without a traceback instead of `1`.
+  `docs/testing/rca-20261106.md` records the full baseline/after-fix lane matrix
+  (P1 `.venv`, P2 CUDA `.venv-gpu` / `.venvs/mangomas_v2_p2` with 2× RTX 5060
+  built via `make venv-gpu` / `scripts/bootstrap_gpu_env.py`, Postgres
+  testcontainers, live LM Studio E2E, and a 15-scenario no-mock TCP + CLI E2E
+  driver; see `docs/tooling/env1-tls-inspection-runbook.md`).
+- **spec-0043 / ADR-0039 (harness tool-execution, repair-loop sandbox, and
+  destructive-Bash gate)** hardened all three execution rings:
+  - **Ring 1**: `mangomas.harness.tool_policy` enforces `ToolEffects`
+    fail-closed (`READ_ONLY` by default) and validates arguments against
+    `ToolSpec.parameters_schema`; `tests/test_execution_bypass_inventory.py`
+    now scans `agents`, `core`, `cognitive`, `rag`, `workflow`, and `eval` for
+    `subprocess`, `asyncio` subprocesses, `os.startfile`, `shutil.rmtree`,
+    `Path.unlink`, `ctypes`, and `winreg`.
+  - **Ring 2**: `mangomas.harness.repair_sandbox` enforces loopback-only LLM
+    URLs, canonical staging path containment (no `..`, drive/UNC, symlinks,
+    NTFS ADS, DOS devices, null bytes), allowlisted non-protected promotion
+    targets, a scrubbed oracle subprocess, and SHA-256 staged-mutation
+    detection. **spec-0044 / ADR-0040** adds `RepairSettings`
+    (`MANGOMAS_REPAIR__*`), the `@runtime_checkable OracleIsolationBackend`
+    protocol and `isolation_registry` (`mangomas.harness.isolation`),
+    `DockerIsolationBackend` (`make oracle-image`, `--network none`,
+    `--read-only`, read-only staging mount), `WslBwrapIsolationBackend`
+    (`bwrap --unshare-all`), and `composition.repair.build_oracle_isolation`
+    which fails closed when `MANGOMAS_REPAIR__ORACLE_ISOLATION=required`.
+  - **Ring 3**: `scripts/lint_agent_frontmatter.py --hook pre-tool-use` emits
+    `permissionDecision: "deny"` on host-destructive `Bash` commands (`rm
+    -rf`/`-fr`, `Remove-Item -Recurse`, `del /s`, `git reset --hard`, `git
+    clean -f`, `git push --force`, `git diff/log/show --output=`,
+    `guard_probe.py --manifest=`) while keeping protected-path mentions on
+    `"ask"`; `EXPECTED_ALLOW_RULES` and `BASH_CAPABLE_AGENT_SLUGS` are pinned
+    by set equality; `.claude/skills/mango-sandbox/SKILL.md` documents the
+    three rings.
+- **Peer-review hardening follow-ups** (`f4f2350`): the repair-loop sandbox
+  now strips all `MANGOMAS_` keys except an explicit allowlist plus credential
+  suffixes (`_API_KEY`/`_TOKEN`/`_SECRET`/`_PASSWORD`/`_PRIVATE_KEY`), rejects
+  `NaN`/`inf` timeouts, rejects NTFS ADS/DOS devices/`.ENV` case variants/null
+  bytes, detects staged candidate mutation via SHA-256, and adds audit
+  logging. `make guard-probe` now has 44 entries (36 → 44 with
+  `MUT-SBX-06..10`).
+
+## Overlay: Studio-contract E2E and AQA (2026-11-01)
+
+`spec-0041` ran every lane against the spec-0040 delta and found no runtime
+defect:
+
+- `make studio-probe-mock` (CI) and `make studio-probe` (LM Studio) drive the
+  Studio consumer contract. Scenario 13 proves two live profiles and a broken
+  one on a single server.
+- `make guard-probe` now has 27 entries: `MUT-AQA` (10), `MUT-0040` (14) and
+  `MUT-STUDIO` (3). `MUT-STUDIO-03` pins live routing checks as `SKIP`
+  rather than an unfalsifiable `PASS`.
+- Follow-ups from the pre-PR review:
+  - Decompose `scripts/deploy_environment.py` (909 lines) and
+    `scripts/lint_agent_frontmatter.py` (886), and, behind a `BREAKING-CHANGE`
+    trailer, `core/orchestrator/_client.py` (721). Use the `mango-decompose`
+    skill.
+  - Lift `scripts/_openai_compat_stub.py` into a shared test fixture so other
+    suites stop hand-rolling OpenAI-compatible fakes.
+  - ~~Reconcile legacy `main` per ADR-0036. Its 11 unmerged commits are
+    superseded by ADR-0023, so promote from `dev`; do not merge `main` back.~~
+    **Resolved (`PR #136`–`#138`):** legacy `main@beb01bf` archived at
+    `archive/main-legacy@eb84c48`; `origin/dev`, `origin/qa`, and `origin/main`
+    cut over cleanly.
+- Open decisions for the Studio v1 milestone:
+  - D-11: should `/readyz` cover the profile clients?
+  - D-12: stamp streamed turns. This needs a protected `core/orchestrator/`
+    edit.
+  - A5 (agent-only, done): the `agent` eval target selects a profile via
+    `target_options["agent"]["llm_profile"]` (`eval/targets/agent.py`).
+    **A5b deferred** (owner: `mango-eval-dev`): `pipeline` / `fan_out`
+    targets do not yet accept `llm_profile` — do not claim “targets” done.
+
+---
+
+## Overlay: origin-delta AQA and guard probe (2026-10-29)
+
+`spec-0039` closed the live and CUDA gaps found against
+`origin/feat/initial-release`:
+
+- D-1 and D-2 were the `test_plan_execute_review.py` failures. The live
+  per-step budget now follows the adapter budget, and `ToolAgent` treats a
+  fenced non-tool JSON reply as content when no tool registry is configured.
+  `make lmstudio` is 18/18 with no timeout override.
+- `make gpu` (`RUN_GPU=1`) closes the silent CPU-fallback gap: a missing CUDA
+  device fails the lane.
+- `make guard-probe` mechanises `spec-0033`. It is not part of `make gate`.
+
+---
+
 ## Overlay: E2E model gap triage (2026-10-01)
 
 Two live LM Studio failures against `nvidia/nemotron-3-nano-omni` require
@@ -134,11 +385,11 @@ and the D1–D9 sponsor-decision register live in the analysis doc):
 
 ## Near term
 
-_(All cloud adapters (Vertex AI, Postgres, GCP Secret Manager) and the
+*(All cloud adapters (Vertex AI, Postgres, GCP Secret Manager) and the
 offline evaluation harness landed in v0.3.0. The Claude Code enterprise
 harness landed in Unreleased. The four near-term items below all landed
 in the Unreleased Milestone A–E series — see `CHANGELOG.md` and
-`specs/0001`–`0004`. Remaining forward work is under "Long term".)_
+`specs/0001`–`0004`. Remaining forward work is under "Long term".)*
 
 ### ✅ Harness metrics-exporter selection — done (Milestone C)
 
@@ -156,6 +407,30 @@ reuses the application exporter. See ADR-0009, spec 0002.
 `deploy/` ships the Cloud Run manifest, the WIF-authenticated
 `.github/workflows/deploy.yml`, and the `MANGOMAS_*` env contract. Author-only;
 no GCP resources are provisioned here. See ADR-0001, spec 0004.
+
+**Per-environment deploy — done in code (ADR-0036, spec 0035).** `dev` / `qa` /
+production services from one base manifest plus the `deploy/environments.yaml`
+registry, digest-pinned images in per-environment repositories, and an offline
+registry check in `make validate-config`. Open, all admin or follow-up:
+
+- [ ] Provision GCP per `deploy/README.md` (per-environment deploy + runtime
+      service accounts, repositories with immutable tags, secrets, databases,
+      WIF bound on repository id + environment), then set
+      `MULTI_ENV_DEPLOY_ENABLED=true`.
+- [ ] Create GitHub Environments `dev` / `qa` / `prod` (tag rule `v*`, required
+      reviewers with prevent self-review) and a `v*` tag ruleset.
+- [x] Rename `feat/initial-release` → `dev`, tag legacy `main` as
+      `archive/main-legacy`, reset `main` from `dev`, then drop the legacy
+      trunk name from `ci.yml` / `Makefile` `BASE_REF`.
+- [ ] Give production its own runtime service account (changes prod; review).
+- [x] Nightly security scans can reach production: a `scan-refs` job derives
+      the environment branches from the registry and `secret-scan` /
+      `sbom-scan` matrix over them. **Admin, after the `main` reset:** set the
+      repository variable `NIGHTLY_SCAN_ENVIRONMENT_BRANCHES=true` (until then
+      the nightly scans the default branch only, as before).
+- [ ] Optional hook (needs a human: `.claude/settings.json` is edit-denied to
+      agents): a `PostToolUse` entry that runs `make deploy-validate` when
+      `deploy/environments.yaml` is edited.
 
 ### ✅ SecretsSettings.strict mode — done (Milestone D)
 
@@ -312,14 +587,14 @@ see the skill and agent tables in `CLAUDE.md` for the current set.
 
 - **8 skills** under `.claude/skills/<name>/SKILL.md` covering
   testing, adapter authoring, agent addition, error taxonomy,
-  observability, config, release, and topology. _(Since grown, and
+  observability, config, release, and topology. *(Since grown, and
   relocated to `.claude/` by spec-0018 — see the skill table in
-  `CLAUDE.md`, which is the pinned source of truth for the current set.)_
+  `CLAUDE.md`, which is the pinned source of truth for the current set.)*
 - **19 agents** under `.claude/agents/mango-<slug>.md` (4 routers + 15 specialists)
   grouped under the 4 parent agents (including `pr-watcher` under
-  `architect`). _(Since superseded: the parent/child hierarchy and its
+  `architect`). *(Since superseded: the parent/child hierarchy and its
   `sub_agents:` key are gone — see the agent tables in
-  `CLAUDE.md`.)_
+  `CLAUDE.md`.)*
 - **`HarnessSettings`** (env prefix `MANGOMAS_HARNESS__`,
   `enabled=False` default) drives whether `build_orchestrator`
   returns a `_HarnessOrchestrator` wrapper that adds a
@@ -556,7 +831,7 @@ defects and a further round of duplication clusters via a full-repo audit:
   `eval.discovery` configuring telemetry as an import side effect, and
   `eval.gate.merge_gate_results` reading the wrong verdict positionally.
 - **Five more shared helpers** — `agents/_prompt.py` (`resolve_system_prompt`
-  + `build_messages`, collapsing five agents' prompt-precedence logic),
+  - `build_messages`, collapsing five agents' prompt-precedence logic),
   `agents/_structured.py` (`StructuredOutputAgent`, the planner/reviewer
   base), `eval/_langfuse.py` + `eval/_options.py` (Langfuse bootstrap +
   option validation, shared by the sink/source/target factories),
@@ -601,7 +876,9 @@ defects and a further round of duplication clusters via a full-repo audit:
   `MANGOMAS_LLM__MAX_OUTPUT_TOKENS`, carries no duplicated Vertex block, and
   `tests/deploy/test_env_example_contract.py` passes unchanged. The earlier
   "read-protected, needs a manual edit" record was stale.
-- **`main` / `feat/initial-release` reconciliation — partially done.** The two
+- **`main` / `feat/initial-release` reconciliation — superseded by ADR-0036**
+  (rename the trunk to `dev`, archive legacy `main`, reset `main` from `dev`;
+  pending admin action — see the per-environment deploy entry above). History: The two
   branches genuinely diverged: `main` carried a harness-hardening layer
   (`src/mangomas/harness/`, `scripts/harness_stop_gate.py`,
   `scripts/harness_config_audit.py`) that this line lacked, and each branch
@@ -639,8 +916,9 @@ defects and a further round of duplication clusters via a full-repo audit:
   intends the `protected-paths` job to be a merge-blocking required status
   check, but GitHub branch-protection settings are a repo-admin action under
   Settings → Branches, not something any file in this repo can express or a
-  session can configure. Until an admin adds `protected-paths` (and the other
-  gate jobs) to the required-checks list, a PR that edits a protected core
+  session can configure. Under ADR-0036 the list applies to the `dev`, `qa`
+  and `main` rulesets (CONTRIBUTING.md). Until an admin adds `protected-paths`
+  (and the other gate jobs) to the required-checks list, a PR that edits a protected core
   contract without a `BREAKING-CHANGE` trailer will show the check red but is
   not actually blocked from merging.
 
@@ -648,9 +926,9 @@ defects and a further round of duplication clusters via a full-repo audit:
 
 ## Long term
 
-_(The first long-term capability — the evaluation harness — landed in
+*(The first long-term capability — the evaluation harness — landed in
 v0.3.0; the embedding-capable provider that unblocked its `EmbeddingScorer`
-landed on the RAG branch above. Follow-ups below.)_
+landed on the RAG branch above. Follow-ups below.)*
 
 ### ✅ Multi-agent workflows — done
 
@@ -702,4 +980,3 @@ spec 0006.
 - GCP resource provisioning scripts (no cloud resources created by this repo).
 - Model fine-tuning or RLHF pipelines.
 - UI / chat interface (out of scope; existing `cli/` covers local interaction).
-
