@@ -29,6 +29,25 @@ Guards: `tests/regression/test_aqa_20261006_defects.py`,
 `tests/composition/test_step_budget_diagnostic.py`,
 `tests/test_run_workflow_e2e.py`.
 
+### Fixed — Signal producer probe, `.env.example` values (salvage of PR #102)
+
+- `composition/signal.py` now fails the build with `ConfigError` when
+  `MANGOMAS_SIGNAL__ENABLED=true` and the producer cannot be imported
+  (missing `mango-integration-contracts`). Previously the build succeeded and
+  the first planner or reviewer request answered a bare 500. Flag-off is
+  unchanged. Locked in by `tests/cognitive/test_composition_signal.py`.
+- `.env.example` stated `API__READY_TIMEOUT_SECONDS=5.0`,
+  `API__HISTORY_DEFAULT_LIMIT=50` and `API__HISTORY_MAX_LIMIT=500` against
+  real defaults of `2.0`, `10` and `1000`. Corrected, and
+  `tests/deploy/test_env_example_contract.py` now compares the file's values
+  to the `Settings` defaults (spec-0031 S11).
+
+### Removed — dead `MANGOMAS_LOG__BODY_TRUNCATE` setting
+
+- `LogSettings.body_truncate` and `DEFAULT_LOG_BODY_TRUNCATE` are removed
+  along with their `AGENTS.md` row and env-template lines. Nothing ever read
+  the value, so no behaviour changes; a stale variable in an existing
+  environment is ignored (spec-0031 S12).
 ### Changed — Loop specs refined after review (spec-0052..0055)
 
 - Docs only; no code, test, CI or configuration change. Five gaps found in
