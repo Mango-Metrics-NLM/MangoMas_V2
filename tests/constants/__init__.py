@@ -123,6 +123,7 @@ from tests.constants.corpus import (
 )
 from tests.constants.corpus import CLAUDE_SETTINGS_RELPATH as CLAUDE_SETTINGS_RELPATH
 from tests.constants.corpus import CLAUDE_SKILLS_DIR_RELPATH as CLAUDE_SKILLS_DIR_RELPATH
+from tests.constants.corpus import CONFIG_AUDIT_HOOK_COMMAND as CONFIG_AUDIT_HOOK_COMMAND
 from tests.constants.corpus import CORPUS_DOC_RELPATHS as CORPUS_DOC_RELPATHS
 from tests.constants.corpus import CREDENTIALED_MCP_SERVERS as CREDENTIALED_MCP_SERVERS
 from tests.constants.corpus import CROSS_CUTTING_SKILL_SLUGS as CROSS_CUTTING_SKILL_SLUGS
@@ -139,6 +140,8 @@ from tests.constants.corpus import EXPECTED_DENY_RULES as EXPECTED_DENY_RULES
 from tests.constants.corpus import EXPECTED_SKILL_SLUGS as EXPECTED_SKILL_SLUGS
 from tests.constants.corpus import HARNESS_CONFIG_AUDIT_MODE_ENV as HARNESS_CONFIG_AUDIT_MODE_ENV
 from tests.constants.corpus import HARNESS_SKILL_SLUG as HARNESS_SKILL_SLUG
+from tests.constants.corpus import HOOK_PROJECT_ROOT as HOOK_PROJECT_ROOT
+from tests.constants.corpus import HOOK_SCRIPTS_PREFIX as HOOK_SCRIPTS_PREFIX
 from tests.constants.corpus import INERT_FILE_RULE_PREFIXES as INERT_FILE_RULE_PREFIXES
 from tests.constants.corpus import INVALID_AGENT_MODEL_VALUES as INVALID_AGENT_MODEL_VALUES
 from tests.constants.corpus import INVALID_AGENT_TOOL_TOKENS as INVALID_AGENT_TOOL_TOKENS
@@ -172,6 +175,7 @@ from tests.constants.corpus import PRE_TOOL_USE_HOOK_COMMAND as PRE_TOOL_USE_HOO
 from tests.constants.corpus import PREEXISTING_HOOKS as PREEXISTING_HOOKS
 from tests.constants.corpus import PROCEDURE_SECTION_HEADING as PROCEDURE_SECTION_HEADING
 from tests.constants.corpus import PROTECTED_PATH_OWNER_SLUGS as PROTECTED_PATH_OWNER_SLUGS
+from tests.constants.corpus import RELATIVE_HOOK_SCRIPTS_PREFIX as RELATIVE_HOOK_SCRIPTS_PREFIX
 from tests.constants.corpus import RETIRED_AGENT_PREFIX as RETIRED_AGENT_PREFIX
 from tests.constants.corpus import RETIRED_AGENTS_DIR_RELPATH as RETIRED_AGENTS_DIR_RELPATH
 from tests.constants.corpus import RETIRED_CHANGELOG_HEADING as RETIRED_CHANGELOG_HEADING
@@ -500,6 +504,7 @@ __all__ = [
     "CLAUDE_SETTINGS_LOCAL_EXAMPLE_RELPATH",
     "CLAUDE_SETTINGS_RELPATH",
     "CLAUDE_SKILLS_DIR_RELPATH",
+    "CONFIG_AUDIT_HOOK_COMMAND",
     "CORPUS_DOC_RELPATHS",
     "CREDENTIALED_MCP_SERVERS",
     "CROSS_CUTTING_SKILL_SLUGS",
@@ -625,6 +630,8 @@ __all__ = [
     "HARDWARE_CONTRACT_SCOPE",
     "HARNESS_CONFIG_AUDIT_MODE_ENV",
     "HARNESS_SKILL_SLUG",
+    "HOOK_PROJECT_ROOT",
+    "HOOK_SCRIPTS_PREFIX",
     "HOSTED_RUNNER_INFEASIBLE",
     "HTTPX_ERROR_PATH_TIMEOUT_SECONDS",
     "HTTP_PROXY_ENV",
@@ -721,6 +728,7 @@ __all__ = [
     "RAG_DEVICE_CORPUS",
     "RAG_DEVICE_EXPECTED_TOP_SOURCE",
     "RAG_DEVICE_QUERY",
+    "RELATIVE_HOOK_SCRIPTS_PREFIX",
     "RETIRED_AGENTS_DIR_RELPATH",
     "RETIRED_AGENT_PREFIX",
     "RETIRED_CHANGELOG_HEADING",

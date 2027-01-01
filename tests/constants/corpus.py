@@ -411,7 +411,20 @@ LIVE_DOC_GLOBS: tuple[str, ...] = (
 # One command string, two registrations: the same stdin-JSON mode is wired
 # under both the Edit-family matcher and Bash (it discriminates by payload
 # shape). Named so the two tuples below cannot drift apart.
-PRE_TOOL_USE_HOOK_COMMAND: str = "python scripts/lint_agent_frontmatter.py --hook pre-tool-use"
+# Every hook names its repo file through the project root, never the shell's
+# cwd. A relative `python scripts/...` made Python exit 2 once a session's cwd
+# moved into a subdirectory, and exit 2 from PreToolUse is a *block*: every
+# Bash/Edit/Write call was refused, including the `cd` that would undo it.
+# Same root form `.mcp.json` already uses; the `:-.` fallback keeps the old
+# cwd-relative behaviour wherever Claude Code does not set the variable.
+HOOK_PROJECT_ROOT: str = '"${CLAUDE_PROJECT_DIR:-.}"'
+HOOK_SCRIPTS_PREFIX: str = f"python {HOOK_PROJECT_ROOT}/scripts/"
+# The pre-ADR spelling that broke; no hook command may contain it.
+RELATIVE_HOOK_SCRIPTS_PREFIX: str = "python scripts/"
+PRE_TOOL_USE_HOOK_COMMAND: str = (
+    f"{HOOK_SCRIPTS_PREFIX}lint_agent_frontmatter.py --hook pre-tool-use"
+)
+CONFIG_AUDIT_HOOK_COMMAND: str = f"{HOOK_SCRIPTS_PREFIX}harness_config_audit.py"
 
 # Exactly what repo-root ``sitecustomize.py`` may inject into PYTEST_ADDOPTS.
 # An *exhaustive* set, not a minimum: PYTEST_ADDOPTS is applied to every pytest
@@ -421,7 +434,7 @@ PRE_TOOL_USE_HOOK_COMMAND: str = "python scripts/lint_agent_frontmatter.py --hoo
 SITECUSTOMIZE_INJECTED_ADDOPTS: frozenset[str] = frozenset({"-p", "no:randomly"})
 
 PREEXISTING_HOOKS: tuple[tuple[str, str, str], ...] = (
-    ("SessionStart", "*", "python scripts/harness_session_start.py"),
+    ("SessionStart", "*", f"{HOOK_SCRIPTS_PREFIX}harness_session_start.py"),
     (
         # ADR-0021 / spec-0017: replaced the dead `$CLAUDE_TOOL_INPUT_path`
         # interpolation (Claude Code delivers hook input as stdin JSON, never
@@ -449,13 +462,13 @@ PREEXISTING_HOOKS: tuple[tuple[str, str, str], ...] = (
         # the same emitted path. Formatting is the one thing a per-file autofix
         # hook genuinely could not do before, so drift surfaced only at
         # `make gate`.
-        "python scripts/lint_agent_frontmatter.py --hook post-tool-use --emit-path "
+        f"{HOOK_SCRIPTS_PREFIX}lint_agent_frontmatter.py --hook post-tool-use --emit-path "
         "| xargs -r python -m ruff check --fix >/dev/null 2>&1 || true",
     ),
     (
         "PostToolUse",
         "Edit|Write",
-        "python scripts/lint_agent_frontmatter.py --hook post-tool-use --emit-path "
+        f"{HOOK_SCRIPTS_PREFIX}lint_agent_frontmatter.py --hook post-tool-use --emit-path "
         "| xargs -r python -m ruff format >/dev/null 2>&1 || true",
     ),
     (
@@ -483,6 +496,10 @@ PREEXISTING_HOOKS: tuple[tuple[str, str, str], ...] = (
         # to `make` for the same reason CI does — one definition of each check.
         "Stop",
         "*",
+        # The leading `cd` (in the hook's own shell, so the session's cwd is
+        # untouched) gives `make` its Makefile and pytest its rootdir from any
+        # subdirectory; a failed `cd` exits 1, never the blocking 2.
+        f"cd {HOOK_PROJECT_ROOT} || exit 1 ; "
         "make typecheck format-check || exit 1 ; python -m pytest -q --no-cov || exit 1",
     ),
     (

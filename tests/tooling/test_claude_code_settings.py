@@ -13,7 +13,10 @@ See docs/adr/0020-claude-code-ecosystem-tooling.md.
 from __future__ import annotations
 
 import json
+import os
 import re
+import shutil
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -26,19 +29,24 @@ from tests.constants import (
     BASH_RULE_WILDCARD_SUFFIX,
     CLAUDE_SETTINGS_LOCAL_EXAMPLE_RELPATH,
     CLAUDE_SETTINGS_RELPATH,
+    CONFIG_AUDIT_HOOK_COMMAND,
     CREDENTIALED_MCP_SERVERS,
     ENV_FLAG_ON,
     ENV_INTERPOLATION_PREFIX,
     EXPECTED_ALLOW_RULES,
     EXPECTED_DENY_RULES,
     HARNESS_CONFIG_AUDIT_MODE_ENV,
+    HOOK_PROJECT_ROOT,
+    HOOK_SCRIPTS_PREFIX,
     INERT_FILE_RULE_PREFIXES,
     MCP_CONFIG_RELPATH,
     MCP_DENY_RULE_PREFIX,
     MCP_PROJECT_DIR_SCOPE,
     PATH_SCOPED_DENY_RULE_PREFIX,
     PATH_SCOPED_MCP_SERVERS,
+    PRE_TOOL_USE_HOOK_COMMAND,
     PREEXISTING_HOOKS,
+    RELATIVE_HOOK_SCRIPTS_PREFIX,
     RTK_BINARY_GUARD_FRAGMENT,
     RTK_DISABLE_ENV,
     RTK_HOOK_COMMAND_FRAGMENT,
@@ -119,7 +127,7 @@ def test_config_change_hook_is_scoped_to_governed_sources() -> None:
     only the two sources this repo governs — Claude Code cannot block
     policy_settings regardless, and user_settings/skills are out of scope."""
     commands = _hook_commands("ConfigChange", "project_settings|local_settings")
-    assert commands == ["python scripts/harness_config_audit.py"]
+    assert commands == [CONFIG_AUDIT_HOOK_COMMAND]
 
 
 def test_no_hook_command_references_the_dead_tool_input_env_var() -> None:
@@ -129,14 +137,73 @@ def test_no_hook_command_references_the_dead_tool_input_env_var() -> None:
     ``--hook``/``--emit-path`` or its own JSON parsing), never that dead
     interpolation, or the protected-path/ruff-autofix hooks silently stop
     firing again exactly as they did before this fix."""
-    all_commands = [
+    all_commands = _all_hook_commands()
+    assert all_commands, "expected at least one hook command to check"
+    assert not any("CLAUDE_TOOL_INPUT" in command for command in all_commands)
+
+
+def _all_hook_commands() -> list[str]:
+    return [
         hook["command"]
         for entries in _settings()["hooks"].values()
         for entry in entries
         for hook in entry["hooks"]
     ]
-    assert all_commands, "expected at least one hook command to check"
-    assert not any("CLAUDE_TOOL_INPUT" in command for command in all_commands)
+
+
+# ── hooks resolve from any working directory ──────────────────────────────────
+
+# A directory deep enough that no repo-root-relative path resolves from it.
+_SUBDIRECTORY_RELPATH = "src/mangomas/api"
+_BENIGN_BASH_PAYLOAD = json.dumps({"tool_name": "Bash", "tool_input": {"command": "ls"}})
+
+
+def test_no_hook_command_names_a_repo_file_relative_to_the_cwd() -> None:
+    """Regression guard: ``python scripts/...`` resolves against the shell's cwd.
+
+    A session that ``cd``-ed into a subdirectory made Python exit 2 on the
+    missing script, and exit 2 from ``PreToolUse`` *blocks* the call. Every
+    Bash, Edit and Write was then refused, including the ``cd`` back.
+    """
+    offenders = [c for c in _all_hook_commands() if RELATIVE_HOOK_SCRIPTS_PREFIX in c]
+    assert offenders == []
+
+
+def test_every_repo_script_hook_is_rooted_at_the_project_dir() -> None:
+    script_hooks = [c for c in _all_hook_commands() if "scripts/" in c]
+    assert script_hooks, "expected hook commands that run a scripts/ entry point"
+    assert all(HOOK_SCRIPTS_PREFIX in c for c in script_hooks), script_hooks
+
+
+def test_make_and_pytest_hooks_change_to_the_project_dir_first() -> None:
+    """``make`` needs the root Makefile and pytest its rootdir; neither takes a
+    script path, so the hook ``cd``s (in its own shell) before running them."""
+    tool_hooks = [c for c in _all_hook_commands() if "make " in c or "pytest" in c]
+    assert tool_hooks, "expected the Stop hook's make/pytest command"
+    assert all(c.startswith(f"cd {HOOK_PROJECT_ROOT} || exit 1 ; ") for c in tool_hooks)
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="hook commands are bash")
+def test_pre_tool_use_hook_runs_from_a_subdirectory() -> None:
+    """Behavioural proof: the registered command string, executed the way
+    Claude Code executes it, does not block a benign call from a subdirectory.
+    With the old relative string this exits 2 (``can't open file``)."""
+    command = PRE_TOOL_USE_HOOK_COMMAND
+    assert command in _hook_commands("PreToolUse", "Bash")
+    env = {**os.environ, "CLAUDE_PROJECT_DIR": str(_REPO_ROOT)}
+    result = subprocess.run(  # noqa: S603
+        ["bash", "-c", command],  # noqa: S607
+        input=_BENIGN_BASH_PAYLOAD,
+        capture_output=True,
+        text=True,
+        cwd=_REPO_ROOT / _SUBDIRECTORY_RELPATH,
+        env=env,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    # The governance table must come from the real pyproject.toml, not the
+    # fallback defaults a cwd-relative read would hit.
+    assert "fallback defaults" not in result.stderr
 
 
 # ── rtk-ai/rtk ────────────────────────────────────────────────────────────────
